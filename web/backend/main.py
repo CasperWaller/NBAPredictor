@@ -1,0 +1,409 @@
+import sys
+import os
+import json
+import warnings
+from pathlib import Path
+from datetime import datetime, timedelta
+from typing import Optional
+
+import numpy as np
+import pandas as pd
+import joblib
+from fastapi import FastAPI, HTTPException, Depends, status
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security import OAuth2PasswordBearer
+from pydantic import BaseModel
+from jose import JWTError, jwt
+from dotenv import load_dotenv
+
+# ── Project root ───────────────────────────────────────────────────────────────
+# web/backend/main.py → web/backend/ → web/ → NBAPredictor/
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
+
+# Import model classes so joblib can deserialize trained model files
+try:
+    from src.model import (
+        FEATURE_COLS,
+        align_features_for_model,
+        CalibratedEnsemble,
+        EnsembleClassifier,
+        StackingEnsemble,
+    )
+    _SRC_OK = True
+    _SRC_ERR = ""
+except Exception as _e:
+    _SRC_OK = False
+    _SRC_ERR = str(_e)
+    FEATURE_COLS = []  # type: ignore[assignment]
+
+    def align_features_for_model(model, X):  # type: ignore[misc]
+        return X
+
+# ── Configuration ──────────────────────────────────────────────────────────────
+load_dotenv(Path(__file__).parent / ".env")
+
+AUTH_USERNAME = os.getenv("AUTH_USERNAME", "admin")
+AUTH_PASSWORD = os.getenv("AUTH_PASSWORD", "nba2026")
+SECRET_KEY = os.getenv("SECRET_KEY", "nba-predictor-secret-key-change-in-production")
+ALGORITHM = "HS256"
+ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24  # 24 hours
+
+MODELS_DIR = PROJECT_ROOT / "models"
+FEATURES_PATH = PROJECT_ROOT / "data" / "processed" / "features.csv"
+
+# ── NBA Teams ──────────────────────────────────────────────────────────────────
+NBA_TEAMS: dict[str, str] = {
+    "ATL": "Atlanta Hawks",
+    "BOS": "Boston Celtics",
+    "BKN": "Brooklyn Nets",
+    "CHA": "Charlotte Hornets",
+    "CHI": "Chicago Bulls",
+    "CLE": "Cleveland Cavaliers",
+    "DAL": "Dallas Mavericks",
+    "DEN": "Denver Nuggets",
+    "DET": "Detroit Pistons",
+    "GSW": "Golden State Warriors",
+    "HOU": "Houston Rockets",
+    "IND": "Indiana Pacers",
+    "LAC": "LA Clippers",
+    "LAL": "Los Angeles Lakers",
+    "MEM": "Memphis Grizzlies",
+    "MIA": "Miami Heat",
+    "MIL": "Milwaukee Bucks",
+    "MIN": "Minnesota Timberwolves",
+    "NOP": "New Orleans Pelicans",
+    "NYK": "New York Knicks",
+    "OKC": "Oklahoma City Thunder",
+    "ORL": "Orlando Magic",
+    "PHI": "Philadelphia 76ers",
+    "PHX": "Phoenix Suns",
+    "POR": "Portland Trail Blazers",
+    "SAC": "Sacramento Kings",
+    "SAS": "San Antonio Spurs",
+    "TOR": "Toronto Raptors",
+    "UTA": "Utah Jazz",
+    "WAS": "Washington Wizards",
+}
+
+# ── App ────────────────────────────────────────────────────────────────────────
+app = FastAPI(title="NBA Predictor API", version="1.0.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/login")
+
+# ── Cached state ───────────────────────────────────────────────────────────────
+_model = None
+
+
+def _get_model():
+    global _model
+    if _model is not None:
+        return _model
+    if not _SRC_OK:
+        raise HTTPException(
+            status_code=503,
+            detail=f"src.model import failed: {_SRC_ERR}",
+        )
+    for model_path in [
+        MODELS_DIR / "calibrated_ensemble.pkl",
+        MODELS_DIR / "ensemble.pkl",
+        MODELS_DIR / "best_model.pkl",
+    ]:
+        if model_path.exists():
+            _model = joblib.load(model_path)
+            print(f"[NBA Predictor] Loaded model: {model_path.name}")
+            return _model
+    raise HTTPException(
+        status_code=503,
+        detail=(
+            "No trained model found in models/. "
+            "Run: python main.py --mode train"
+        ),
+    )
+
+
+def _get_features_df() -> pd.DataFrame:
+    if not FEATURES_PATH.exists():
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                f"features.csv not found. "
+                "Run the data pipeline first: python main.py --mode preprocess"
+            ),
+        )
+    df = pd.read_csv(FEATURES_PATH, dtype={"GAME_ID": str})
+    return df.sort_values("GAME_DATE").reset_index(drop=True)
+
+
+# ── Prediction helpers (inlined from src/predict.py with absolute paths) ───────
+
+def _diff_stat_key(diff_col: str) -> str:
+    key = diff_col[5:]  # strip "DIFF_"
+    parts = key.rsplit("_", 1)
+    if len(parts) == 2 and parts[1].isdigit():
+        return f"{parts[0]}_ROLL_{parts[1]}"
+    return key
+
+
+def _get_team_latest_stats(features_df: pd.DataFrame, team_abbr: str) -> pd.Series:
+    home_rows = features_df[features_df["HOME_TEAM_ABBREVIATION"] == team_abbr]
+    away_rows = features_df[features_df["AWAY_TEAM_ABBREVIATION"] == team_abbr]
+
+    if home_rows.empty and away_rows.empty:
+        available = sorted(set(
+            features_df["HOME_TEAM_ABBREVIATION"].tolist() +
+            features_df["AWAY_TEAM_ABBREVIATION"].tolist()
+        ))
+        raise ValueError(f"Team '{team_abbr}' not found. Available: {available}")
+
+    best_perspective: Optional[str] = None
+    best_row = None
+    for perspective, rows in [("HOME", home_rows), ("AWAY", away_rows)]:
+        if not rows.empty:
+            row = rows.iloc[-1]
+            if best_row is None or row["GAME_DATE"] > best_row["GAME_DATE"]:
+                best_perspective, best_row = perspective, row
+
+    prefix = (best_perspective or "HOME") + "_"
+    stats = {
+        col[len(prefix):]: best_row[col]
+        for col in best_row.index
+        if col.startswith(prefix)
+    }
+    stats["_last_game"] = best_row["GAME_DATE"]
+    return pd.Series(stats)
+
+
+def _get_series_context(features_df: pd.DataFrame, home_abbr: str, away_abbr: str) -> dict:
+    defaults = {
+        "SERIES_GAME_NUM": 0, "HOME_SERIES_WINS": 0,
+        "AWAY_SERIES_WINS": 0, "SERIES_LEAD": 0,
+    }
+    needed = {
+        "SERIES_GAME_NUM", "HOME_SERIES_WINS", "AWAY_SERIES_WINS", "SERIES_LEAD",
+        "HOME_TEAM_ABBREVIATION", "AWAY_TEAM_ABBREVIATION", "IS_PLAYOFF",
+    }
+    if not needed.issubset(features_df.columns):
+        return defaults
+
+    playoff_rows = features_df[features_df["IS_PLAYOFF"] == 1]
+    if playoff_rows.empty:
+        return defaults
+
+    mask = (
+        (playoff_rows["HOME_TEAM_ABBREVIATION"] == home_abbr) &
+        (playoff_rows["AWAY_TEAM_ABBREVIATION"] == away_abbr)
+    ) | (
+        (playoff_rows["HOME_TEAM_ABBREVIATION"] == away_abbr) &
+        (playoff_rows["AWAY_TEAM_ABBREVIATION"] == home_abbr)
+    )
+    series_rows = playoff_rows[mask]
+    if series_rows.empty:
+        return defaults
+
+    last = series_rows.iloc[-1]
+    game_num = int(last["SERIES_GAME_NUM"]) + 1
+    if last["HOME_TEAM_ABBREVIATION"] == home_abbr:
+        home_w = int(last["HOME_SERIES_WINS"]) + (1 if last.get("HOME_WIN", 0) == 1 else 0)
+        away_w = int(last["AWAY_SERIES_WINS"]) + (1 if last.get("HOME_WIN", 0) == 0 else 0)
+    else:
+        home_w = int(last["AWAY_SERIES_WINS"]) + (1 if last.get("HOME_WIN", 0) == 0 else 0)
+        away_w = int(last["HOME_SERIES_WINS"]) + (1 if last.get("HOME_WIN", 0) == 1 else 0)
+
+    return {
+        "SERIES_GAME_NUM": game_num,
+        "HOME_SERIES_WINS": home_w,
+        "AWAY_SERIES_WINS": away_w,
+        "SERIES_LEAD": home_w - away_w,
+    }
+
+
+def _build_feature_vector(
+    home_stats: pd.Series,
+    away_stats: pd.Series,
+    feature_cols: list,
+    series_ctx: Optional[dict] = None,
+    spread: Optional[float] = None,
+    is_playoff: bool = False,
+) -> pd.DataFrame:
+    if series_ctx is None:
+        series_ctx = {}
+    series_col_names = {"SERIES_GAME_NUM", "HOME_SERIES_WINS", "AWAY_SERIES_WINS", "SERIES_LEAD"}
+    row: dict = {}
+    for col in feature_cols:
+        if col == "IS_BUBBLE_GAME":
+            row[col] = 0
+        elif col == "IS_PLAYOFF":
+            row[col] = int(is_playoff)
+        elif col == "HOME_SPREAD":
+            row[col] = spread if spread is not None else np.nan
+        elif col in series_col_names:
+            row[col] = series_ctx.get(col, 0)
+        elif col.startswith("HOME_"):
+            row[col] = home_stats.get(col[5:], np.nan)
+        elif col.startswith("AWAY_"):
+            row[col] = away_stats.get(col[5:], np.nan)
+        elif col.startswith("DIFF_"):
+            key = _diff_stat_key(col)
+            h = home_stats.get(key, np.nan)
+            a = away_stats.get(key, np.nan)
+            row[col] = (h - a) if not (pd.isna(h) or pd.isna(a)) else np.nan
+        else:
+            row[col] = np.nan
+    return pd.DataFrame([row])[feature_cols]
+
+
+def _load_threshold() -> float:
+    path = MODELS_DIR / "threshold.json"
+    if path.exists():
+        with open(path) as f:
+            return float(json.load(f).get("threshold", 0.5))
+    return 0.5
+
+
+# ── Auth ───────────────────────────────────────────────────────────────────────
+
+def _create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
+    to_encode = data.copy()
+    expire = datetime.utcnow() + (expires_delta or timedelta(minutes=15))
+    to_encode.update({"exp": expire})
+    return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+
+
+async def _get_current_user(token: str = Depends(oauth2_scheme)) -> str:
+    exc = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Could not validate credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        username: Optional[str] = payload.get("sub")
+        if not username:
+            raise exc
+    except JWTError:
+        raise exc
+    return username
+
+
+# ── Pydantic models ────────────────────────────────────────────────────────────
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+class PredictRequest(BaseModel):
+    home_team: str
+    away_team: str
+    is_playoff: bool = False
+    spread: Optional[float] = None
+
+
+# ── Routes ─────────────────────────────────────────────────────────────────────
+
+@app.get("/health")
+async def health():
+    model_found = MODELS_DIR.exists() and any(
+        (MODELS_DIR / f).exists()
+        for f in ["calibrated_ensemble.pkl", "ensemble.pkl", "best_model.pkl"]
+    )
+    return {
+        "status": "ok",
+        "src_import_ok": _SRC_OK,
+        "model_available": model_found,
+        "features_available": FEATURES_PATH.exists(),
+    }
+
+
+@app.post("/auth/login")
+async def login(request: LoginRequest):
+    if request.username != AUTH_USERNAME or request.password != AUTH_PASSWORD:
+        raise HTTPException(status_code=401, detail="Incorrect username or password")
+    token = _create_access_token(
+        {"sub": request.username},
+        timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
+    )
+    return {"access_token": token, "token_type": "bearer"}
+
+
+@app.get("/auth/me")
+async def get_me(current_user: str = Depends(_get_current_user)):
+    return {"username": current_user}
+
+
+@app.get("/teams")
+async def get_teams():
+    return [{"abbr": abbr, "name": name} for abbr, name in sorted(NBA_TEAMS.items())]
+
+
+@app.post("/predict")
+async def predict(
+    request: PredictRequest,
+    current_user: str = Depends(_get_current_user),
+):
+    home_abbr = request.home_team.upper()
+    away_abbr = request.away_team.upper()
+
+    if home_abbr not in NBA_TEAMS:
+        raise HTTPException(status_code=400, detail=f"Unknown team: {home_abbr}")
+    if away_abbr not in NBA_TEAMS:
+        raise HTTPException(status_code=400, detail=f"Unknown team: {away_abbr}")
+    if home_abbr == away_abbr:
+        raise HTTPException(status_code=400, detail="Home and away teams must be different")
+
+    model = _get_model()
+    features_df = _get_features_df()
+
+    try:
+        home_stats = _get_team_latest_stats(features_df, home_abbr)
+        away_stats = _get_team_latest_stats(features_df, away_abbr)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    series_ctx: dict = {
+        "SERIES_GAME_NUM": 0, "HOME_SERIES_WINS": 0,
+        "AWAY_SERIES_WINS": 0, "SERIES_LEAD": 0,
+    }
+    if request.is_playoff:
+        series_ctx = _get_series_context(features_df, home_abbr, away_abbr)
+
+    X = _build_feature_vector(
+        home_stats, away_stats, FEATURE_COLS,
+        series_ctx, spread=request.spread, is_playoff=request.is_playoff,
+    )
+    X = align_features_for_model(model, X)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        prob_home = float(model.predict_proba(X)[0][1])
+
+    prob_away = 1.0 - prob_home
+    threshold = _load_threshold()
+    predicted_winner = home_abbr if prob_home > threshold else away_abbr
+    edge = max(prob_home, prob_away)
+
+    if edge >= 0.65:
+        confidence = "High"
+    elif edge >= 0.57:
+        confidence = "Medium"
+    else:
+        confidence = "Low"
+
+    return {
+        "home_win_prob": round(prob_home, 4),
+        "away_win_prob": round(prob_away, 4),
+        "predicted_winner": predicted_winner,
+        "confidence": confidence,
+        "threshold": round(threshold, 3),
+        "home_team": home_abbr,
+        "away_team": away_abbr,
+    }

@@ -1,0 +1,51 @@
+﻿# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Data directories (large files) - ignore contents, keep .gitkeep
+data/raw/*
+!data/raw/.gitkeep
+data/processed/*
+!data/processed/.gitkeep
+
+# Model binaries (large files) - ignore contents, keep .gitkeep
+models/*
+!models/.gitkeep
+
+# Serialized model files
+*.pkl
+*.joblib
+
+# Environment files
+.env
+web/backend/.env
+
+# Node modules
+node_modules/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Logs
+*.log
+
+# macOS
+.DS_Store
+
+# Build artifacts
+dist/
+build/
+
+# CatBoost info
+catboost_info/
+
+# Jupyter checkpoints
+.ipynb_checkpoints/
+
+# IDE
+.vscode/
+.idea/

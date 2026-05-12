@@ -1,0 +1,27 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python main.py fetch-refs)",
+      "Bash(python -c ' *)",
+      "Bash(python -c \"from nba_api.stats.endpoints import boxscoresummaryv2; b = boxscoresummaryv2.BoxScoreSummaryV2\\(game_id='0022200001', timeout=15\\); print\\('ok:', len\\(b.get_data_frames\\(\\)[2]\\)\\)\")",
+      "PowerShell(Get-Process python -ErrorAction SilentlyContinue)",
+      "PowerShell($f = \"C:\\\\Users\\\\caspe\\\\OneDrive\\\\Desktop\\\\NBAPredictor\\\\data\\\\raw\\\\referee\\\\officials.csv\"; $lines = \\(Get-Content $f\\).Count - 1; $games = [math]::Round\\($lines / 3\\); \"Records: $lines | Games: ~$games\"; Get-Process python -ErrorAction SilentlyContinue | Measure-Object | Select-Object -ExpandProperty Count | ForEach-Object { \"Python processes: $_\" })",
+      "Bash(python main.py fetch-clutch)",
+      "Bash(Start-Sleep -Seconds 20)",
+      "Bash(Get-Content \"C:\\\\Users\\\\caspe\\\\AppData\\\\Local\\\\Temp\\\\claude\\\\c--Users-caspe-OneDrive-Desktop-NBAPredictor\\\\f86cf725-c0a9-4dac-bf9b-3ffc9f841f3d\\\\tasks\\\\bqqbzpkn8.output\")",
+      "Bash(Select-Object -Last 20)",
+      "Bash(Remove-Item -Recurse -Force \"C:\\\\Users\\\\caspe\\\\OneDrive\\\\Desktop\\\\NBAPredictor\\\\src\\\\__pycache__\" -ErrorAction SilentlyContinue)",
+      "Bash(Write-Host \"Cache cleared\")",
+      "Bash(python -c \"import nba_api; import os; print\\(os.path.dirname\\(nba_api.__file__\\)\\)\")",
+      "Read(//c/Users/caspe/AppData/Local/Python/pythoncore-3.14-64/Lib/site-packages/nba_api/**)",
+      "Bash(ls \"C:\\\\Users\\\\caspe\\\\AppData\\\\Local\\\\Python\\\\pythoncore-3.14-64\\\\Lib\\\\site-packages\\\\nba_api\\\\stats\\\\endpoints\" | grep -i tracking)",
+      "Read(//c/Users/caspe/AppData/Local/Python/pythoncore-3.14-64/Lib/site-packages/nba_api/stats/endpoints/**)",
+      "Bash(python)",
+      "Bash(python -c \"import optuna; print\\('optuna', optuna.__version__\\)\")",
+      "Bash(python -c \"import pandas as pd; df=pd.read_csv\\('data/processed/features_test.csv'\\); print\\('DIFF_MUST_WIN' in df.columns\\); print\\([c for c in df.columns if 'MUST_WIN' in c or 'LEVERAGE' in c]\\)\")",
+      "Bash(python -c \"import shutil, os; shutil.rmtree\\('src/__pycache__', ignore_errors=True\\); print\\('Cache cleared'\\)\")",
+      "Bash(python -c \"import time; time.sleep\\(90\\)\")",
+      "Bash(python -c \"import pandas as pd; df=pd.read_csv\\('data/processed/features_test.csv'\\); cols=[c for c in df.columns if 'MUST_WIN' in c or 'LEVERAGE' in c]; print\\('Elimination cols:', cols\\)\")"
+    ]
+  }
+}
