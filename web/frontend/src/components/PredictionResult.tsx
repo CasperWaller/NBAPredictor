@@ -12,6 +12,8 @@ interface PredictionResultProps {
   awayProb: number
   winner: string
   confidence: string
+  /** Calibrated home-win threshold (same rule as backend). */
+  threshold: number
 }
 
 function TeamLogo({ abbr, size = 12 }: { abbr: string; size?: number }) {
@@ -54,15 +56,30 @@ export default function PredictionResult({
   awayProb,
   winner,
   confidence,
+  threshold,
 }: PredictionResultProps) {
   const confStyle = CONFIDENCE_STYLES[confidence] ?? CONFIDENCE_STYLES['Low']
   const winnerName = winner === homeTeam ? homeName : awayName
   const winnerProb = winner === homeTeam ? homeProb : awayProb
   const isHomeWinner = winner === homeTeam
+  const favoriteTeam = homeProb >= awayProb ? homeTeam : awayTeam
+  const thresholdNotFavorite = winner !== favoriteTeam
 
   const teams = [
-    { abbr: homeTeam, name: homeName, prob: homeProb, isWinner: winner === homeTeam, label: 'Home' },
-    { abbr: awayTeam, name: awayName, prob: awayProb, isWinner: winner === awayTeam, label: 'Away' },
+    {
+      abbr: homeTeam,
+      name: homeName,
+      prob: homeProb,
+      isWinner: winner === homeTeam,
+      label: 'Home win prob.',
+    },
+    {
+      abbr: awayTeam,
+      name: awayName,
+      prob: awayProb,
+      isWinner: winner === awayTeam,
+      label: 'Away win prob.',
+    },
   ]
 
   return (
@@ -165,12 +182,22 @@ export default function PredictionResult({
         </div>
         <div className="flex-1 min-w-0">
           <p className="text-xs text-gray-500 uppercase tracking-wider font-medium mb-0.5">
-            Predicted Winner
+            Predicted winner (threshold rule)
           </p>
           <p className="text-lg font-bold text-white truncate">{winnerName}</p>
           <p className={`text-sm font-semibold ${isHomeWinner ? 'text-blue-400' : 'text-violet-400'}`}>
-            {(winnerProb * 100).toFixed(1)}% win probability
+            {(winnerProb * 100).toFixed(1)}% calibrated win chance for this side
           </p>
+          <p className="text-xs text-gray-600 mt-1.5 leading-relaxed">
+            Winner (T = {threshold.toFixed(3)}): {homeTeam} (home) is picked when P(home win) ≥{' '}
+            {(threshold * 100).toFixed(1)}%; otherwise {awayTeam} (away) is picked.
+          </p>
+          {thresholdNotFavorite && (
+            <p className="text-xs text-amber-400/90 mt-1.5 leading-relaxed">
+              The threshold favors {winnerName} even though the other team has a higher raw win
+              probability — use the two percentages above, not only the longer bar.
+            </p>
+          )}
         </div>
         <div className="text-2xl select-none">🏆</div>
       </motion.div>

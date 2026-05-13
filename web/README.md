@@ -30,6 +30,7 @@ Interactive docs: http://localhost:8000/docs
 | `AUTH_USERNAME` | `admin` | Login username |
 | `AUTH_PASSWORD` | `nba2026` | Login password |
 | `SECRET_KEY` | *(change this)* | JWT signing key |
+| `ODDS_API_KEY` | *(optional)* | The Odds API key for live spreads |
 
 ### API endpoints
 
@@ -72,6 +73,26 @@ The app will be available at **http://localhost:5173**.
 4. Builds the full feature vector (matching `FEATURE_COLS` from `src/model.py`)
 5. Runs `model.predict_proba()` and returns win probabilities + predicted winner
 
+---
+
+## Live Vegas Odds (Optional)
+
+To enable live spread data for predictions:
+
+1. Sign up for a free API key at https://the-odds-api.com (500 requests/month free, no credit card required)
+2. Add to `web/backend/.env`:
+   ```
+   ODDS_API_KEY=your_api_key_here
+   ```
+3. Restart the backend
+
+Once configured, the app will:
+- Display Vegas spreads next to home teams in the game cards
+- Automatically use live spreads for predictions when no manual spread is provided
+- Cache odds for 5 minutes to conserve your API quota
+
+---
+
 ## Tech stack
 
 | Layer | Technology |
@@ -79,3 +100,4 @@ The app will be available at **http://localhost:5173**.
 | Backend | FastAPI, python-jose, joblib, pandas, scikit-learn |
 | Frontend | React 18, Vite, TypeScript, Tailwind CSS, Framer Motion, Axios |
 | ML | Calibrated ensemble (LR + LGBM + XGB + CatBoost + MLP) |
+| Live Odds | The Odds API (optional) |

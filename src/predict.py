@@ -365,9 +365,10 @@ def predict_game(home_abbr: str, away_abbr: str, model, feature_cols: list,
     print(f"\n{'-' * 45}")
     print(f"  {home_abbr} win probability: {prob_home:.1%}")
     print(f"  {away_abbr} win probability: {1 - prob_home:.1%}")
-    favourite = home_abbr if prob_home > threshold else away_abbr
-    edge = max(prob_home, 1 - prob_home)
-    print(f"  Predicted winner:  {favourite} ({edge:.1%})  [threshold={threshold:.2f}]")
+    favourite = home_abbr if prob_home >= threshold else away_abbr
+    winner_p = prob_home if favourite == home_abbr else (1.0 - prob_home)
+    print(f"  Predicted winner:  {favourite} ({winner_p:.1%})  "
+          f"[home if P(home) >= {threshold:.2f}]")
     print(f"{'-' * 45}")
 
     return prob_home

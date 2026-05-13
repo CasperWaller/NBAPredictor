@@ -1,6 +1,7 @@
 import sys
 import os
 import json
+import time
 import warnings
 from pathlib import Path
 from datetime import datetime, timedelta
@@ -25,6 +26,8 @@ sys.path.insert(0, str(PROJECT_ROOT))
 try:
     from src.model import (
         FEATURE_COLS,
+        PLAYOFF_FEATURE_COLS,
+        PLAYOFF_MODEL_PATH,
         align_features_for_model,
         CalibratedEnsemble,
         EnsembleClassifier,
@@ -36,6 +39,8 @@ except Exception as _e:
     _SRC_OK = False
     _SRC_ERR = str(_e)
     FEATURE_COLS = []  # type: ignore[assignment]
+    PLAYOFF_FEATURE_COLS = []  # type: ignore[assignment]
+    PLAYOFF_MODEL_PATH = ""  # type: ignore[assignment]
 
     def align_features_for_model(model, X):  # type: ignore[misc]
         return X
@@ -48,6 +53,9 @@ AUTH_PASSWORD = os.getenv("AUTH_PASSWORD", "nba2026")
 SECRET_KEY = os.getenv("SECRET_KEY", "nba-predictor-secret-key-change-in-production")
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24  # 24 hours
+
+# The Odds API (optional — for live Vegas spreads)
+ODDS_API_KEY = os.getenv("ODDS_API_KEY")
 
 MODELS_DIR = PROJECT_ROOT / "models"
 FEATURES_PATH = PROJECT_ROOT / "data" / "processed" / "features.csv"
@@ -101,6 +109,11 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/login")
 
 # ── Cached state ───────────────────────────────────────────────────────────────
 _model = None
+_playoff_model = None
+
+# Simple in-memory cache for /today — refreshed every 5 minutes.
+_today_cache: dict = {"data": None, "ts": 0.0}
+_TODAY_CACHE_TTL = 300.0  # seconds
 
 
 def _get_model():
@@ -128,6 +141,32 @@ def _get_model():
             "Run: python main.py --mode train"
         ),
     )
+
+
+def _get_playoff_model():
+    """Load dedicated playoff model if available; returns None as graceful fallback."""
+    global _playoff_model
+    if _playoff_model is not None:
+        return _playoff_model
+    if not _SRC_OK:
+        return None
+    po_path = PROJECT_ROOT / PLAYOFF_MODEL_PATH if PLAYOFF_MODEL_PATH else None
+    # PLAYOFF_MODEL_PATH is a relative path string; resolve against project root
+    if po_path is None:
+        return None
+    # Handle both absolute and relative PLAYOFF_MODEL_PATH
+    if not Path(PLAYOFF_MODEL_PATH).is_absolute():
+        po_path = PROJECT_ROOT / PLAYOFF_MODEL_PATH
+    else:
+        po_path = Path(PLAYOFF_MODEL_PATH)
+    if po_path.exists():
+        try:
+            _playoff_model = joblib.load(po_path)
+            print(f"[NBA Predictor] Loaded playoff model: {po_path.name}")
+        except Exception as e:
+            print(f"[NBA Predictor] Playoff model load failed: {e}")
+            return None
+    return _playoff_model
 
 
 def _get_features_df() -> pd.DataFrame:
@@ -269,6 +308,36 @@ def _load_threshold() -> float:
     return 0.5
 
 
+def _format_game_time(iso_timestamp: str) -> str:
+    """Convert ISO timestamp to readable format like '8:00 PM ET'."""
+    try:
+        from zoneinfo import ZoneInfo
+        dt = datetime.fromisoformat(iso_timestamp.replace("Z", "+00:00"))
+        et = dt.astimezone(ZoneInfo("America/New_York"))
+        hour = et.hour
+        minute = et.minute
+        am_pm = "AM" if hour < 12 else "PM"
+        if hour == 0:
+            hour = 12
+        elif hour > 12:
+            hour -= 12
+        return f"{hour}:{minute:02d} {am_pm} ET"
+    except Exception:
+        try:
+            dt = datetime.fromisoformat(iso_timestamp.replace("Z", "+00:00"))
+            et = dt - timedelta(hours=4)
+            hour = et.hour
+            minute = et.minute
+            am_pm = "AM" if hour < 12 else "PM"
+            if hour == 0:
+                hour = 12
+            elif hour > 12:
+                hour -= 12
+            return f"{hour}:{minute:02d} {am_pm} ET"
+        except Exception:
+            return iso_timestamp
+
+
 # ── Auth ───────────────────────────────────────────────────────────────────────
 
 def _create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
@@ -306,6 +375,9 @@ class PredictRequest(BaseModel):
     away_team: str
     is_playoff: bool = False
     spread: Optional[float] = None
+    # Optional injury report passed from the /today endpoint.
+    # Format: {team_abbr: [{name: str, status: str}, ...]}
+    injuries: Optional[dict[str, list[dict[str, str]]]] = None
 
 
 # ── Routes ─────────────────────────────────────────────────────────────────────
@@ -345,6 +417,80 @@ async def get_teams():
     return [{"abbr": abbr, "name": name} for abbr, name in sorted(NBA_TEAMS.items())]
 
 
+@app.get("/today")
+async def get_today(current_user: str = Depends(_get_current_user)):
+    """Return today's scheduled games and current injury report.
+
+    Response is cached for 5 minutes so the frontend can poll without
+    hammering the external NBA / ESPN APIs.
+    """
+    now = time.time()
+    if (
+        _today_cache["data"] is not None
+        and (now - _today_cache["ts"]) < _TODAY_CACHE_TTL
+    ):
+        return _today_cache["data"]
+
+    try:
+        from src.live import fetch_todays_games, fetch_tomorrows_games, fetch_injury_report  # type: ignore[import]
+
+        games = fetch_todays_games()
+        tomorrow_games = fetch_tomorrows_games()
+        print(f"[live] tomorrow games: {len(tomorrow_games)}")
+        injuries = fetch_injury_report()
+    except Exception as exc:
+        print(f"[today] live data fetch failed: {exc}")
+        games = []
+        tomorrow_games = []
+        injuries = {}
+
+    # Enrich games with live Vegas spreads if API key is configured
+    if ODDS_API_KEY:
+        try:
+            from src.odds_live import get_live_odds
+
+            live_odds = get_live_odds(ODDS_API_KEY)
+            
+            # Enrich ESPN games with spreads
+            for game in games:
+                key = f"{game['home_team']}_{game['away_team']}"
+                if key in live_odds:
+                    game["home_spread"] = live_odds[key]["home_spread"]
+            for game in tomorrow_games:
+                key = f"{game['home_team']}_{game['away_team']}"
+                if key in live_odds:
+                    game["home_spread"] = live_odds[key]["home_spread"]
+            
+            # Build a set of ESPN game keys (both directions)
+            espn_game_keys = {f"{g['home_team']}_{g['away_team']}" for g in games}
+            espn_game_keys.update({f"{g['away_team']}_{g['home_team']}" for g in games})
+            
+            # Add any odds-only games that ESPN missed
+            for key, odds_info in live_odds.items():
+                if key not in espn_game_keys:
+                    game_time = odds_info.get("commence_time", "TBD")
+                    if game_time and game_time != "TBD":
+                        game_time = _format_game_time(game_time)
+                    games.append({
+                        "game_id": f"odds_{key}",
+                        "home_team": odds_info["home_team"],
+                        "away_team": odds_info["away_team"],
+                        "game_time": game_time,
+                        "status": "Scheduled",
+                        "home_score": None,
+                        "away_score": None,
+                        "home_spread": odds_info.get("home_spread"),
+                    })
+                    print(f"[today] Added missing game from odds API: {key}")
+        except Exception as exc:
+            print(f"[today] odds fetch failed: {exc}")
+
+    result = {"games": games, "tomorrow_games": tomorrow_games, "injuries": injuries}
+    _today_cache["data"] = result
+    _today_cache["ts"] = now
+    return result
+
+
 @app.post("/predict")
 async def predict(
     request: PredictRequest,
@@ -360,8 +506,31 @@ async def predict(
     if home_abbr == away_abbr:
         raise HTTPException(status_code=400, detail="Home and away teams must be different")
 
-    model = _get_model()
+    # Auto-fetch live spread if not provided and API key is configured
+    spread = request.spread
+    if spread is None and ODDS_API_KEY:
+        try:
+            from src.odds_live import get_spread_for_game
+
+            live_spread = get_spread_for_game(home_abbr, away_abbr, ODDS_API_KEY)
+            if live_spread is not None:
+                spread = live_spread
+                print(f"[predict] Using live spread: {spread}")
+        except Exception as exc:
+            print(f"[predict] Live spread fetch failed: {exc}")
+
     features_df = _get_features_df()
+
+    # Choose model: use dedicated playoff model for playoff games when available
+    active_model = None
+    active_feature_cols = FEATURE_COLS
+    if request.is_playoff:
+        po_model = _get_playoff_model()
+        if po_model is not None:
+            active_model = po_model
+            active_feature_cols = PLAYOFF_FEATURE_COLS if PLAYOFF_FEATURE_COLS else FEATURE_COLS
+    if active_model is None:
+        active_model = _get_model()
 
     try:
         home_stats = _get_team_latest_stats(features_df, home_abbr)
@@ -377,26 +546,44 @@ async def predict(
         series_ctx = _get_series_context(features_df, home_abbr, away_abbr)
 
     X = _build_feature_vector(
-        home_stats, away_stats, FEATURE_COLS,
-        series_ctx, spread=request.spread, is_playoff=request.is_playoff,
+        home_stats, away_stats, active_feature_cols,
+        series_ctx, spread=spread, is_playoff=request.is_playoff,
     )
-    X = align_features_for_model(model, X)
+
+    # Apply live injury adjustments when the caller supplies an injury report.
+    if request.injuries:
+        try:
+            from src.live import get_lineup_adjusted_prediction  # type: ignore[import]
+
+            adjusted = get_lineup_adjusted_prediction(
+                home_abbr, away_abbr, request.injuries, X.iloc[0].to_dict()
+            )
+            X = pd.DataFrame([adjusted])[X.columns]
+        except Exception as exc:
+            print(f"[predict] Injury adjustment skipped: {exc}")
+
+
+    X = align_features_for_model(active_model, X)
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        prob_home = float(model.predict_proba(X)[0][1])
+        prob_home = float(active_model.predict_proba(X)[0][1])
 
     prob_away = 1.0 - prob_home
     threshold = _load_threshold()
-    predicted_winner = home_abbr if prob_home > threshold else away_abbr
-    edge = max(prob_home, prob_away)
+    # Match training (src/model.py): home predicted iff calibrated P(home) >= T
+    predicted_winner = home_abbr if prob_home >= threshold else away_abbr
+    winner_prob = prob_home if predicted_winner == home_abbr else prob_away
 
-    if edge >= 0.65:
+    if winner_prob >= 0.65:
         confidence = "High"
-    elif edge >= 0.57:
+    elif winner_prob >= 0.57:
         confidence = "Medium"
     else:
         confidence = "Low"
+
+    model_used = ("playoff_model" if (request.is_playoff and active_model is not _get_model())
+                  else "regular_model")
 
     return {
         "home_win_prob": round(prob_home, 4),
@@ -406,4 +593,5 @@ async def predict(
         "threshold": round(threshold, 3),
         "home_team": home_abbr,
         "away_team": away_abbr,
+        "model_used": model_used,
     }

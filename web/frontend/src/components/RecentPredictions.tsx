@@ -129,7 +129,13 @@ export default function RecentPredictions({ history, onClear }: RecentPrediction
                     />
                     <span className="text-xs text-gray-400">
                       <span className="text-white font-medium">{item.result.predicted_winner}</span>
-                      {' '}wins — {(Math.max(item.result.home_win_prob, item.result.away_win_prob) * 100).toFixed(1)}%
+                      {' '}wins —{' '}
+                      {(
+                        (item.result.predicted_winner === item.homeTeam
+                          ? item.result.home_win_prob
+                          : item.result.away_win_prob) * 100
+                      ).toFixed(1)}
+                      %
                     </span>
                   </div>
                   <span className="text-xs text-gray-700 shrink-0 ml-2">

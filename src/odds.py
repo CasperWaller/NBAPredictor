@@ -169,6 +169,26 @@ def _home_spread_from_pair(v_close_raw, h_close_raw,
 
 # ─── File loading ─────────────────────────────────────────────────────────────
 
+def _is_preprocessed_format(df: pd.DataFrame) -> bool:
+    """Check if CSV is already in preprocessed format (not raw SBR)."""
+    expected_cols = {"GAME_DATE", "HOME_TEAM_ABBREVIATION", "AWAY_TEAM_ABBREVIATION", "HOME_SPREAD"}
+    return expected_cols.issubset(set(df.columns))
+
+
+def _load_preprocessed_file(path: str) -> pd.DataFrame:
+    """Load a CSV that's already in the preprocessed odds format."""
+    df = pd.read_csv(path)
+    df["GAME_DATE"] = pd.to_datetime(df["GAME_DATE"])
+    
+    # Ensure required columns exist
+    for col in ["OVER_UNDER", "HOME_OPEN_SPREAD"]:
+        if col not in df.columns:
+            df[col] = np.nan
+    
+    return df[["GAME_DATE", "HOME_TEAM_ABBREVIATION", "AWAY_TEAM_ABBREVIATION",
+               "HOME_SPREAD", "OVER_UNDER", "HOME_OPEN_SPREAD"]]
+
+
 def _load_one_file(path: str, season_str: str) -> pd.DataFrame:
     try:
         if path.lower().endswith((".xlsx", ".xls")):
@@ -180,6 +200,10 @@ def _load_one_file(path: str, season_str: str) -> pd.DataFrame:
         return pd.DataFrame()
 
     raw.columns = [str(c).strip() for c in raw.columns]
+    
+    # Check if file is already in preprocessed format (not raw SBR)
+    if _is_preprocessed_format(raw):
+        return _load_preprocessed_file(path)
 
     # SBR scraped CSVs have numeric column names (0-12); named Excel files have text headers.
     # Numeric layout: 0=Date, 1=Rot, 2=VH, 3=Team, 9=Open, 10=Close, 11=ML, 12=2H

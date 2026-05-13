@@ -50,20 +50,22 @@ def cmd_preprocess(_args):
 def cmd_train(args):
     import pandas as pd
     from src.model import train_model
-    n_trials = getattr(args, "n_trials", 40) or 40
+    n_trials = getattr(args, "n_trials", 50) or 50
     train_df = pd.read_csv("data/processed/features_train.csv", dtype={"GAME_ID": str})
     train_model(train_df, n_optuna_trials=n_trials)
 
 
 def _load_best_model(feature_cols, X_test, y_test):
+    import os
     from src.model import (load_model, load_ensemble, load_stacking,
-                           CALIBRATED_ENSEMBLE_PATH, TARGET_COL)
+                           CALIBRATED_ENSEMBLE_PATH, PLAYOFF_MODEL_PATH, TARGET_COL)
     from src.evaluate import compare_and_select
     import joblib
 
     individual = load_model()
     stacking = None
     calibrated_ensemble = None
+    playoff_model = None
     try:
         ensemble = load_ensemble()
     except FileNotFoundError:
@@ -76,9 +78,15 @@ def _load_best_model(feature_cols, X_test, y_test):
         calibrated_ensemble = joblib.load(CALIBRATED_ENSEMBLE_PATH)
     except FileNotFoundError:
         pass
+    try:
+        if os.path.exists(PLAYOFF_MODEL_PATH):
+            playoff_model = joblib.load(PLAYOFF_MODEL_PATH)
+    except Exception:
+        pass
     best_model, _ = compare_and_select(
         individual, ensemble, X_test, y_test,
         stacking=stacking, calibrated_ensemble=calibrated_ensemble,
+        playoff_model=playoff_model,
     )
     return best_model
 
@@ -149,8 +157,8 @@ Example:
     subparsers.add_parser("fetch-estimated-metrics", help="Fetch season-level estimated team metrics (E_NET_RATING etc.) (~1 min)")
     subparsers.add_parser("preprocess", help="Engineer features and split data")
     train_parser = subparsers.add_parser("train", help="Train 8-model ensemble (LR×4, LGBM, XGB, CatBoost, MLP)")
-    train_parser.add_argument("--n-trials", type=int, default=40,
-                              help="Optuna trials per tree/MLP model (default 40; use 5-10 for a quick smoke-test)")
+    train_parser.add_argument("--n-trials", type=int, default=50,
+                              help="Optuna trials per tree/MLP model (default 50; use 5-10 for a quick smoke-test)")
     subparsers.add_parser("evaluate",   help="Evaluate model and save plots")
     subparsers.add_parser("run-all",    help="Run full pipeline end-to-end")
     predict_parser = subparsers.add_parser("predict", help="Predict a single game")

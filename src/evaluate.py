@@ -59,7 +59,7 @@ def evaluate_model(model, X_test: pd.DataFrame, y_test: pd.Series) -> dict:
 
 
 def compare_and_select(individual, ensemble, X_test, y_test,
-                       stacking=None, calibrated_ensemble=None):
+                       stacking=None, calibrated_ensemble=None, playoff_model=None):
     from src.model import align_features_for_model
     X_ind = align_features_for_model(individual, X_test)
     X_ens = align_features_for_model(ensemble, X_test)
@@ -93,6 +93,30 @@ def compare_and_select(individual, ensemble, X_test, y_test,
             print(f"  Calibrated ensemble comparison failed: {e}")
 
     print(f"  -> {best_name} selected (AUC {best_auc:.4f})")
+
+    # Evaluate dedicated playoff model on playoff-only test games
+    if playoff_model is not None and "IS_PLAYOFF" in X_test.columns:
+        try:
+            po_mask = X_test["IS_PLAYOFF"] == 1
+            n_po = po_mask.sum()
+            if n_po >= 50:
+                X_po = X_test[po_mask]
+                y_po = y_test[po_mask]
+                X_po_aligned = align_features_for_model(playoff_model, X_po)
+                po_auc = roc_auc_score(y_po, playoff_model.predict_proba(X_po_aligned)[:, 1])
+                po_acc = accuracy_score(y_po, playoff_model.predict(X_po_aligned))
+                # Compare regular model on same playoff subset
+                X_reg_po = align_features_for_model(best_model, X_po)
+                reg_po_auc = roc_auc_score(y_po, best_model.predict_proba(X_reg_po)[:, 1])
+                reg_po_acc = accuracy_score(y_po, best_model.predict(X_reg_po))
+                print(f"\n=== Playoff Model Evaluation ({n_po} playoff test games) ===")
+                print(f"  Regular model  — AUC: {reg_po_auc:.4f}  Acc: {reg_po_acc:.4f}")
+                print(f"  Playoff model  — AUC: {po_auc:.4f}  Acc: {po_acc:.4f}")
+            else:
+                print(f"\n  Playoff model: only {n_po} playoff games in test set, skipping eval.")
+        except Exception as e:
+            print(f"  Playoff model evaluation failed: {e}")
+
     return best_model, best_name
 
 

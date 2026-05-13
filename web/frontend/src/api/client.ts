@@ -32,11 +32,36 @@ export interface Team {
   name: string
 }
 
+export interface InjuryPlayer {
+  name: string
+  status: string
+}
+
+export type InjuryReport = Record<string, InjuryPlayer[]>
+
+export interface TodayGame {
+  game_id: string
+  home_team: string
+  away_team: string
+  game_time: string
+  status: 'Scheduled' | 'In Progress' | 'Final'
+  home_score: number | null
+  away_score: number | null
+  home_spread?: number | null
+}
+
+export interface TodaysGamesResponse {
+  games: TodayGame[]
+  tomorrow_games: TodayGame[]
+  injuries: InjuryReport
+}
+
 export interface PredictRequest {
   home_team: string
   away_team: string
   is_playoff: boolean
   spread?: number | null
+  injuries?: InjuryReport | null
 }
 
 export interface PredictResponse {
@@ -85,5 +110,10 @@ export async function getTeams(): Promise<Team[]> {
 
 export async function predictGame(data: PredictRequest): Promise<PredictResponse> {
   const res = await api.post('/predict', data)
+  return res.data
+}
+
+export async function getTodaysGames(): Promise<TodaysGamesResponse> {
+  const res = await api.get('/today')
   return res.data
 }

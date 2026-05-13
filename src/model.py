@@ -26,173 +26,297 @@ MODEL_PATH = os.path.join("models", "best_model.pkl")
 ENSEMBLE_PATH = os.path.join("models", "ensemble.pkl")
 STACKING_PATH = os.path.join("models", "stacking_ensemble.pkl")
 CALIBRATED_ENSEMBLE_PATH = os.path.join("models", "calibrated_ensemble.pkl")
+PLAYOFF_MODEL_PATH = os.path.join("models", "playoff_model.pkl")
 
 FEATURE_COLS = [
-    # Differentials
-    "DIFF_OFF_RATING_10", "DIFF_OFF_RATING_5",
-    "DIFF_DEF_RATING_10", "DIFF_DEF_RATING_5",
-    "DIFF_NET_RATING_10", "DIFF_NET_RATING_5",
-    "DIFF_WIN_PCT_10", "DIFF_WIN_PCT_5",
-    "DIFF_EFG_PCT_10", "DIFF_EFG_PCT_5",
-    "DIFF_TS_PCT_10",
-    "DIFF_TM_TOV_PCT_10",
-    "DIFF_OREB_PCT_10",
-    "DIFF_DREB_PCT_10",
-    "DIFF_AST_RATIO_10",
-    "DIFF_PACE_10",
-    "DIFF_PIE_10",
-    "DIFF_SOS_10",
-    "DIFF_H_WIN_RATE_10",
-    "DIFF_A_WIN_RATE_10",
-    "DIFF_REST_DAYS",
-    "DIFF_WIN_STREAK",
-    "DIFF_NET_RATING_3", "DIFF_OFF_RATING_3",
-    "DIFF_WIN_PCT_3", "DIFF_EFG_PCT_3",
-    "DIFF_NET_RATING_MOMENTUM",
-    "DIFF_OFF_RATING_MOMENTUM",
-    "DIFF_LINEUP_PIE_10",
-    "DIFF_STAR_ACTIVE", "DIFF_STAR_MIN_PCT", "DIFF_LINEUP_STAR_SCORE",
-    "DIFF_LOSS_STREAK",
-    "DIFF_ROAD_TRIP_LEN",
-    # EWMA differentials
-    "DIFF_NET_RATING_EWMA_10", "DIFF_NET_RATING_EWMA_5",
-    "DIFF_OFF_RATING_EWMA_10",
-    "DIFF_WIN_PCT_EWMA_10", "DIFF_WIN_PCT_EWMA_5",
-    # Home context
-    "HOME_OFF_RATING_ROLL_10", "HOME_DEF_RATING_ROLL_10",
-    "HOME_NET_RATING_ROLL_10", "HOME_PACE_ROLL_10",
-    "HOME_EFG_PCT_ROLL_10", "HOME_PIE_ROLL_10",
-    "HOME_WIN_PCT_ROLL_10", "HOME_WIN_PCT_ROLL_5",
-    "HOME_SOS_ROLL_10",
-    "HOME_H_WIN_RATE_ROLL_10",
-    "HOME_REST_DAYS", "HOME_IS_B2B", "HOME_WIN_STREAK",
-    "HOME_GAME_NUM",
-    "HOME_NET_RATING_ROLL_3", "HOME_WIN_PCT_ROLL_3",
-    "HOME_NET_RATING_MOMENTUM", "HOME_OFF_RATING_MOMENTUM",
-    "HOME_LINEUP_PIE_ROLL_10",
-    "HOME_STAR_ACTIVE", "HOME_STAR_MIN_PCT", "HOME_LINEUP_STAR_SCORE",
-    "HOME_LOSS_STREAK",
-    "HOME_ROAD_TRIP_LEN",
-    # EWMA home context
-    "HOME_NET_RATING_EWMA_10", "HOME_NET_RATING_EWMA_5",
-    "HOME_OFF_RATING_EWMA_10",
-    "HOME_WIN_PCT_EWMA_10",
-    # Away context
-    "AWAY_OFF_RATING_ROLL_10", "AWAY_DEF_RATING_ROLL_10",
-    "AWAY_NET_RATING_ROLL_10", "AWAY_PACE_ROLL_10",
-    "AWAY_EFG_PCT_ROLL_10", "AWAY_PIE_ROLL_10",
-    "AWAY_WIN_PCT_ROLL_10", "AWAY_WIN_PCT_ROLL_5",
-    "AWAY_SOS_ROLL_10",
-    "AWAY_A_WIN_RATE_ROLL_10",
-    "AWAY_REST_DAYS", "AWAY_IS_B2B", "AWAY_WIN_STREAK",
-    "AWAY_GAME_NUM",
-    "AWAY_NET_RATING_ROLL_3", "AWAY_WIN_PCT_ROLL_3",
-    "AWAY_NET_RATING_MOMENTUM", "AWAY_OFF_RATING_MOMENTUM",
-    "AWAY_LINEUP_PIE_ROLL_10",
-    "AWAY_STAR_ACTIVE", "AWAY_STAR_MIN_PCT", "AWAY_LINEUP_STAR_SCORE",
-    "AWAY_LOSS_STREAK",
-    "AWAY_ROAD_TRIP_LEN",
-    # EWMA away context
-    "AWAY_NET_RATING_EWMA_10", "AWAY_NET_RATING_EWMA_5",
-    "AWAY_OFF_RATING_EWMA_10",
-    "AWAY_WIN_PCT_EWMA_10",
-    # Vegas lines
-    "HOME_SPREAD",
-    "HOME_OPEN_SPREAD",
-    "SPREAD_MOVEMENT",
-    "OVER_UNDER",
-    # ATS cover rate
-    "HOME_COVER_PCT_ROLL_10", "AWAY_COVER_PCT_ROLL_10", "DIFF_COVER_PCT_10",
-    # Schedule cluster fatigue
-    "HOME_IS_3IN4", "AWAY_IS_3IN4", "DIFF_IS_3IN4",
-    # Clutch performance (close-game win rate)
-    "HOME_CLUTCH_WIN_RATE_10", "AWAY_CLUTCH_WIN_RATE_10", "DIFF_CLUTCH_WIN_RATE_10",
-    # Venue
-    "AWAY_IS_ALTITUDE_VENUE",
-    # Referee tendencies
-    "REF_HOME_WIN_RATE",
-    "REF_HOME_WIN_RATE_STD",
-    # ELO ratings
+    # ==========================================================================
+    # PRUNED FEATURE SET (May 2026)
+    # Removed ~75 low-importance features based on permutation importance analysis.
+    # See reports/feature_importance.csv for full analysis.
+    # ==========================================================================
+    
+    # Core ELO ratings — DIFF_ELO is the #1 feature (perm=0.034)
     "DIFF_ELO",
     "HOME_ELO",
     "AWAY_ELO",
-    # Polynomial interaction terms
-    "INT_ELO_X_FORM",
-    "INT_PLAYOFF_X_ELO",
-    "INT_HOME_B2B_X_FORM",
-    "INT_SERIES_X_ELO",
-    "INT_STAR_X_FORM",
-    # Context
-    "IS_BUBBLE_GAME",
-    "IS_PLAYOFF",
-    # Playoff series state
-    "SERIES_GAME_NUM",
-    "HOME_SERIES_WINS",
-    "AWAY_SERIES_WINS",
-    "SERIES_LEAD",
-    # Elimination pressure and desperation signals
-    "HOME_MUST_WIN", "AWAY_MUST_WIN", "DIFF_MUST_WIN",
-    "SERIES_HOME_LEVERAGE",
-    # H2H matchup history
-    "HOME_H2H_WIN_RATE",
-    # Box score defensive differentials
-    "DIFF_TOV_10", "DIFF_STL_10", "DIFF_BLK_10", "DIFF_FG3_PCT_10",
-    # Pythagorean win expectation
-    "DIFF_PYTH_WIN_PCT_10",
-    "HOME_PYTH_WIN_PCT_ROLL_10", "AWAY_PYTH_WIN_PCT_ROLL_10",
-    # Season-normalized ratings
-    "DIFF_NET_RATING_Z_10", "DIFF_OFF_RATING_Z_10",
-    "HOME_NET_RATING_Z_ROLL_10", "AWAY_NET_RATING_Z_ROLL_10",
-    # Pace mismatch (style conflict magnitude)
-    "PACE_MISMATCH",
-    # Full roster depth: minutes-weighted PIE of top-8 rotation players
-    "HOME_ROSTER_DEPTH_PIE", "AWAY_ROSTER_DEPTH_PIE", "DIFF_ROSTER_DEPTH_PIE",
-    # Healthy (star-active) rolling stats — uncontaminated by injury-absence games
-    "HOME_NET_RATING_HEALTHY_ROLL_5", "AWAY_NET_RATING_HEALTHY_ROLL_5",
-    "DIFF_NET_RATING_HEALTHY_ROLL_5",
-    "HOME_WIN_PCT_HEALTHY_ROLL_5", "AWAY_WIN_PCT_HEALTHY_ROLL_5",
-    "DIFF_WIN_PCT_HEALTHY_ROLL_5",
-    # Playoff-specific home/away win rates (captures ~60% vs ~56% HCA difference)
-    "HOME_PO_H_WIN_RATE", "AWAY_PO_A_WIN_RATE", "DIFF_PLAYOFF_WIN_RATE",
-    # Scoring zone differentials (paint dominance, transition, second-chance)
-    "DIFF_PTS_PAINT_10", "DIFF_PTS_FB_10", "DIFF_PTS_OFF_TOV_10", "DIFF_PTS_2ND_CHANCE_10",
-    "DIFF_OPP_PTS_PAINT_10", "DIFF_OPP_PTS_FB_10",
-    "HOME_PTS_PAINT_ROLL_10", "AWAY_PTS_PAINT_ROLL_10",
-    "HOME_PTS_FB_ROLL_10", "AWAY_PTS_FB_ROLL_10",
-    # Point-differential rolling (more stable than win/loss for close games)
-    "DIFF_PLUS_MINUS_5", "DIFF_PLUS_MINUS_10",
-    "HOME_PLUS_MINUS_ROLL_5", "HOME_PLUS_MINUS_ROLL_10",
-    "AWAY_PLUS_MINUS_ROLL_5", "AWAY_PLUS_MINUS_ROLL_10",
-    # Opponent-adjusted net rating (schedule-corrected efficiency)
-    "HOME_OPP_ADJ_NET_10", "AWAY_OPP_ADJ_NET_10", "DIFF_OPP_ADJ_NET_10",
-    # Continuous injury impact score (star minutes_share × rolling PIE)
-    "HOME_STAR_IMPACT_SCORE", "AWAY_STAR_IMPACT_SCORE", "DIFF_STAR_IMPACT_SCORE",
-    # Season phase (0=early/uncertain, 1=mid, 2=late/load-manage, 3=playoffs)
-    "SEASON_PHASE",
-    # Travel fatigue — per-game distance and timezone shift (Tier 1: were computed, never used)
-    "HOME_TRAVEL_MILES", "AWAY_TRAVEL_MILES", "DIFF_TRAVEL_MILES",
-    "HOME_TIME_ZONE_DELTA", "AWAY_TIME_ZONE_DELTA", "DIFF_TIME_ZONE_DELTA",
-    # Cumulative road-trip fatigue: rolling 3-game avg travel miles (Tier 3)
-    "HOME_TRAVEL_MILES_ROLL_3", "AWAY_TRAVEL_MILES_ROLL_3", "DIFF_TRAVEL_MILES_3",
-    # RAPTOR roster quality — FiveThirtyEight WAR-based ratings (Tier 1)
-    "HOME_TEAM_RAPTOR_SUM", "AWAY_TEAM_RAPTOR_SUM", "DIFF_TEAM_RAPTOR_SUM",
-    "HOME_STAR_RAPTOR", "AWAY_STAR_RAPTOR", "DIFF_STAR_RAPTOR",
-    # Opponent-adjusted defensive rating (Tier 4)
-    "HOME_OPP_ADJ_DEF_10", "AWAY_OPP_ADJ_DEF_10", "DIFF_OPP_ADJ_DEF_10",
-    # Hustle stats: only included from 2016-17 onwards (59% coverage — disabled until
-    # coverage improves to avoid NaN-imputation noise degrading LR models)
-    # "HOME_DEFLECTIONS", "AWAY_DEFLECTIONS", "DIFF_DEFLECTIONS",
-    # "HOME_CONTESTED_SHOTS", "AWAY_CONTESTED_SHOTS", "DIFF_CONTESTED_SHOTS",
-    # "HOME_CHARGES_DRAWN", "AWAY_CHARGES_DRAWN", "DIFF_CHARGES_DRAWN",
-    # "HOME_SCREEN_ASSISTS", "AWAY_SCREEN_ASSISTS", "DIFF_SCREEN_ASSISTS",
-    # "HOME_BOX_OUTS", "AWAY_BOX_OUTS", "DIFF_BOX_OUTS",
-    # Prior-season estimated metrics (regression-adjusted, stable pre-season priors)
-    "HOME_E_NET_RATING", "AWAY_E_NET_RATING", "DIFF_E_NET_RATING",
-    "HOME_E_OFF_RATING", "AWAY_E_OFF_RATING", "DIFF_E_OFF_RATING",
-    "HOME_E_DEF_RATING", "AWAY_E_DEF_RATING", "DIFF_E_DEF_RATING",
+    
+    # Win percentage differentials (keep 10-game, drop 3 and 5 window - redundant)
+    "DIFF_WIN_PCT_10",  # perm=0.0032
+    
+    # Roster depth — top 3-5 features by importance
+    "HOME_ROSTER_DEPTH_PIE",  # perm=0.0070
+    "DIFF_ROSTER_DEPTH_PIE",  # perm=0.0051
+    
+    # Paint scoring — strong signal
+    "DIFF_OPP_PTS_PAINT_10",  # perm=0.0079
+    "AWAY_PTS_PAINT_ROLL_10",  # perm=0.0034
+    "DIFF_PTS_PAINT_10",  # perm=0.0018
+    "HOME_PTS_PAINT_ROLL_10",  # perm=0.0007
+    
+    # Lineup and star features — mixed but some strong
+    "AWAY_LINEUP_STAR_SCORE",  # perm=0.0039
+    "HOME_LINEUP_PIE_ROLL_10",  # perm=0.0037
+    "DIFF_STAR_IMPACT_SCORE",  # perm=0.0032
+    "AWAY_LINEUP_PIE_ROLL_10",  # perm=0.0017
+    "AWAY_STAR_MIN_PCT",  # perm=0.0018
+    
+    # Form and momentum
+    "HOME_WIN_PCT_ROLL_10",  # perm=0.0031
+    "HOME_PLUS_MINUS_ROLL_10",  # perm=0.0030
+    "HOME_NET_RATING_MOMENTUM",  # perm=0.0027
+    "AWAY_PLUS_MINUS_ROLL_5",  # perm=0.0026
+    "AWAY_NET_RATING_ROLL_3",  # perm=0.0025
+    "AWAY_WIN_PCT_ROLL_3",  # perm=0.0024
+    "HOME_WIN_PCT_EWMA_10",  # perm=0.0024
+    "AWAY_NET_RATING_EWMA_10",  # perm=0.0022
+    "AWAY_PLUS_MINUS_ROLL_10",  # perm=0.0016
+    "DIFF_NET_RATING_3",  # perm=0.0016
+    "AWAY_WIN_PCT_ROLL_10",  # perm=0.0012
+    "DIFF_NET_RATING_MOMENTUM",  # perm=0.0012
+    "AWAY_NET_RATING_HEALTHY_ROLL_5",  # perm=0.0028
+    "AWAY_WIN_PCT_HEALTHY_ROLL_5",  # perm=0.0010
+    
+    # Schedule and fatigue — keep only proven ones
+    "HOME_IS_B2B",  # perm=0.0030
+    "HOME_SOS_ROLL_10",  # perm=0.0027
+    "DIFF_PLAYER_MIN_LOAD_7D",  # perm=0.0015
+    "AWAY_PLAYER_MIN_LOAD_7D",  # perm=0.0009
+    "AWAY_LOSS_STREAK",  # perm=0.0009
+    
+    # Defensive stats
+    "DIFF_STL_10",  # perm=0.0029
+    "DIFF_BLK_10",  # perm=0.0021
+    "DIFF_FG3_PCT_10",  # perm=0.0020
+    "DIFF_DREB_PCT_10",  # perm=0.0018
+    "DIFF_DEF_RATING_10",  # perm=0.0018
+    "DIFF_OREB_PCT_10",  # perm=0.0015
+    
+    # Travel and venue
+    "AWAY_TRAVEL_MILES",  # perm=0.0024
+    "DIFF_PTS_2ND_CHANCE_10",  # perm=0.0024
+    "AWAY_TIME_ZONE_DELTA",  # perm=0.0018
+    "DIFF_OPP_PTS_FB_10",  # perm=0.0018
+    "AWAY_IS_ALTITUDE_VENUE",  # perm=0.0014
+    "HOME_TRAVEL_MILES",  # perm=0.0014
+    "AWAY_TRAVEL_MILES_ROLL_3",  # perm=0.0013
+    "DIFF_TRAVEL_MILES_3",  # perm=0.0016
+    
+    # Estimated ratings (pre-season priors)
+    "DIFF_E_NET_RATING",  # perm=0.0024
+    "DIFF_E_DEF_RATING",  # perm=0.0020
+    "AWAY_E_OFF_RATING",  # perm=0.0020
+    "DIFF_E_OFF_RATING",  # perm=0.0012
+    "HOME_E_NET_RATING",  # perm=0.0013
+    
+    # EWMA and rating differentials
+    "DIFF_NET_RATING_EWMA_10",  # perm=0.0018
+    "DIFF_H_WIN_RATE_10",  # perm=0.0018
+    "DIFF_SOS_10",  # perm=0.0017
+    "HOME_OFF_RATING_ROLL_10",  # perm=0.0016
+    "AWAY_PYTH_WIN_PCT_ROLL_10",  # perm=0.0016
+    "AWAY_PACE_ROLL_10",  # perm=0.0016
+    "HOME_PACE_ROLL_10",  # perm=0.0016
+    "AWAY_EFG_PCT_ROLL_10",  # perm=0.0016
+    "AWAY_PIE_ROLL_10",  # perm=0.0017
+    "AWAY_NET_RATING_MOMENTUM",  # perm=0.0017
+    "AWAY_OFF_RATING_MOMENTUM",  # perm=0.0016
+    "AWAY_STAR_IMPACT_SCORE",  # perm=0.0016
+    
+    # Clutch performance
+    "HOME_CLUTCH_WIN_RATE_10",  # perm=0.0016
+    "AWAY_CLUTCH_WIN_RATE_10",  # perm=0.0014
+    
+    # Away/Home context (reduced)
+    "HOME_EFG_PCT_ROLL_10",  # perm=0.0011
+    "HOME_PTS_FB_ROLL_10",  # perm=0.0013
+    "DIFF_A_WIN_RATE_10",  # perm=0.0013
+    "AWAY_MUST_WIN",  # perm=0.0013
+    "AWAY_ROAD_TRIP_LEN",  # perm=0.0011
+    "DIFF_WIN_PCT_EWMA_10",  # perm=0.0011
+    "DIFF_PTS_OFF_TOV_10",  # perm=0.0009
+    "DIFF_NET_RATING_HEALTHY_ROLL_5",  # perm=0.0009
+    "AWAY_E_NET_RATING",  # perm=0.0009
+    "AWAY_SOS_ROLL_10",  # perm=0.0009
+    "DIFF_PACE_10",  # perm=0.0009
+    "DIFF_DEF_RATING_5",  # perm=0.0009
+    "AWAY_PTS_FB_ROLL_10",  # perm=0.0009
+    "HOME_TRAVEL_MILES_ROLL_3",  # perm=0.0009
+    "DIFF_MUST_WIN",  # perm=0.0008
+    "HOME_IS_ALTITUDE_GAME",  # perm=0.0008
+    
+    # Playoff context (kept despite low importance - theoretically important)
+    "SERIES_GAME_NUM",  # perm=0.0007
+    "IS_PLAYOFF",  # perm=-0.0005 (kept for theoretical importance)
+    "HOME_SERIES_WINS",  # perm=0.0001
+    
+    # Interactions (keep only top one)
+    "INT_PLAYOFF_X_ELO",  # perm=0.0003
+    
+    # Seasonal context
+    "SEASON_PHASE",  # perm=0.0004
+    
+    # =========================================================================
+    # PRUNED FEATURES (commented out) — low/negative permutation importance
+    # =========================================================================
+    # Vegas lines: 100% NaN in test set
+    # "HOME_SPREAD",  # Pruned: 100% NaN
+    # "HOME_OPEN_SPREAD",  # Pruned: 100% NaN
+    # "SPREAD_MOVEMENT",  # Pruned: 100% NaN
+    # "OVER_UNDER",  # Pruned: 100% NaN
+    # "HOME_COVER_PCT_ROLL_10", "AWAY_COVER_PCT_ROLL_10", "DIFF_COVER_PCT_10",  # Pruned: 100% NaN
+    
+    # RAPTOR features: 100% NaN in test set
+    # "HOME_TEAM_RAPTOR_SUM", "AWAY_TEAM_RAPTOR_SUM", "DIFF_TEAM_RAPTOR_SUM",  # Pruned: 100% NaN
+    # "HOME_STAR_RAPTOR", "AWAY_STAR_RAPTOR", "DIFF_STAR_RAPTOR",  # Pruned: 100% NaN
+    
+    # Referee features: 93.5% NaN
+    # "REF_HOME_WIN_RATE",  # Pruned: 93.5% NaN, perm=-0.0005
+    # "REF_HOME_WIN_RATE_STD",  # Pruned: 93.5% NaN
+    
+    # Redundant rolling windows (keeping 10-game only, dropping 3 and 5)
+    # "DIFF_OFF_RATING_10",  # Pruned: perm=-0.0016
+    # "DIFF_OFF_RATING_5",  # Pruned: perm=-0.00008
+    # "DIFF_OFF_RATING_3",  # Pruned: perm=0.0006
+    # "DIFF_NET_RATING_10",  # Pruned: perm=-0.0010
+    # "DIFF_NET_RATING_5",  # Pruned: perm=0.0007
+    # "DIFF_WIN_PCT_5",  # Pruned: perm=-0.0013
+    # "DIFF_WIN_PCT_3",  # Pruned: perm=0.00008
+    # "DIFF_EFG_PCT_10",  # Pruned: perm=-0.0006
+    # "DIFF_EFG_PCT_5",  # Pruned: perm=0.0012
+    # "DIFF_EFG_PCT_3",  # Pruned: perm=0.0005
+    # "HOME_WIN_PCT_ROLL_5",  # Pruned: perm=-0.0005
+    # "HOME_WIN_PCT_ROLL_3",  # Pruned: perm=-0.0002
+    # "AWAY_WIN_PCT_ROLL_5",  # Pruned: perm=0.0007
+    # "HOME_NET_RATING_ROLL_10",  # Pruned: perm=0.0007
+    # "HOME_NET_RATING_ROLL_3",  # Pruned: perm=-0.0002
+    # "HOME_DEF_RATING_ROLL_10",  # Pruned: perm=0.0006
+    # "AWAY_NET_RATING_ROLL_10",  # Pruned: perm=-0.0003
+    # "AWAY_DEF_RATING_ROLL_10",  # Pruned: perm=0.0002
+    # "AWAY_OFF_RATING_ROLL_10",  # Pruned: perm=0.0005
+    # "HOME_PLUS_MINUS_ROLL_5",  # Pruned: perm=-0.0009
+    
+    # Negative importance features
+    # "DIFF_OFF_RATING_MOMENTUM",  # Pruned: perm=-0.0006
+    # "DIFF_TS_PCT_10",  # Pruned: perm=-0.0015
+    # "DIFF_TM_TOV_PCT_10",  # Pruned: perm=0.0003
+    # "DIFF_AST_RATIO_10",  # Pruned: perm=0.00008
+    # "DIFF_PIE_10",  # Pruned: perm=-0.0012
+    # "DIFF_REST_DAYS",  # Pruned: perm=-0.0008
+    # "DIFF_WIN_STREAK",  # Pruned: perm=0.0004
+    # "DIFF_LOSS_STREAK",  # Pruned: perm=0.0003
+    # "DIFF_ROAD_TRIP_LEN",  # Pruned: perm=-0.0005
+    # "DIFF_STAR_ACTIVE",  # Pruned: perm=-0.0005
+    # "DIFF_STAR_MIN_PCT",  # Pruned: perm=0.0003 (high NaN rate 28%)
+    # "DIFF_LINEUP_STAR_SCORE",  # Pruned: perm=-0.0007
+    # "DIFF_LINEUP_PIE_10",  # Pruned: perm=-0.00008
+    # "DIFF_NET_RATING_EWMA_5",  # Pruned: perm=0.0 (high variance)
+    # "DIFF_OFF_RATING_EWMA_10",  # Pruned: perm=0.0003
+    # "DIFF_WIN_PCT_EWMA_5",  # Pruned: perm=-0.0015
+    # "DIFF_TOV_10",  # Pruned: perm=-0.0002
+    # "DIFF_PYTH_WIN_PCT_10",  # Pruned: perm=-0.00008
+    # "DIFF_NET_RATING_Z_10",  # Pruned: perm=0.0006
+    # "DIFF_OFF_RATING_Z_10",  # Pruned: perm=-0.0010
+    # "DIFF_PTS_FB_10",  # Pruned: perm=-0.00008
+    # "DIFF_PLUS_MINUS_5",  # Pruned: perm=0.0007
+    # "DIFF_PLUS_MINUS_10",  # Pruned: perm=0.0003
+    # "DIFF_WIN_PCT_HEALTHY_ROLL_5",  # Pruned: perm=-0.0002
+    # "DIFF_OPP_ADJ_NET_10",  # Pruned: perm=0.0005
+    # "DIFF_OPP_ADJ_DEF_10",  # Pruned: perm=-0.0002
+    # "DIFF_PLAYOFF_WIN_RATE",  # Pruned: perm=-0.0024 (most negative!)
+    # "DIFF_CLUTCH_WIN_RATE_10",  # Pruned: perm=0.0006 (high NaN 19%)
+    # "DIFF_IS_3IN4",  # Pruned: perm=0.0 (high variance)
+    # "DIFF_TRAVEL_MILES",  # Pruned: perm=0.0002
+    # "DIFF_TIME_ZONE_DELTA",  # Pruned: perm=0.0005
+    
+    # Home context pruned
+    # "HOME_PIE_ROLL_10",  # Pruned: perm=0.0003
+    # "HOME_H_WIN_RATE_ROLL_10",  # Pruned: perm=-0.0005
+    # "HOME_REST_DAYS",  # Pruned: perm=0.00008
+    # "HOME_WIN_STREAK",  # Pruned: perm=-0.0005
+    # "HOME_GAME_NUM",  # Pruned: perm=0.0005
+    # "HOME_STAR_ACTIVE",  # Pruned: perm=0.0002
+    # "HOME_STAR_MIN_PCT",  # Pruned: perm=0.0005 (high NaN 16%)
+    # "HOME_LINEUP_STAR_SCORE",  # Pruned: perm=-0.0005
+    # "HOME_LOSS_STREAK",  # Pruned: perm=-0.0005
+    # "HOME_ROAD_TRIP_LEN",  # Pruned: perm=-0.0002
+    # "HOME_NET_RATING_EWMA_10",  # Pruned: perm=-0.0009
+    # "HOME_NET_RATING_EWMA_5",  # Pruned: perm=0.0005
+    # "HOME_OFF_RATING_EWMA_10",  # Pruned: perm=0.0004
+    # "HOME_OFF_RATING_MOMENTUM",  # Pruned: perm=0.0005
+    # "HOME_IS_3IN4",  # Pruned: perm=-0.0002
+    # "HOME_NET_RATING_Z_ROLL_10",  # Pruned: perm=-0.0002
+    # "HOME_PYTH_WIN_PCT_ROLL_10",  # Pruned: perm=0.0007
+    # "HOME_NET_RATING_HEALTHY_ROLL_5",  # Pruned: perm=0.0007
+    # "HOME_WIN_PCT_HEALTHY_ROLL_5",  # Pruned: perm=-0.0011
+    # "HOME_OPP_ADJ_NET_10",  # Pruned: perm=-0.0005
+    # "HOME_OPP_ADJ_DEF_10",  # Pruned: perm=-0.00008
+    # "HOME_PO_H_WIN_RATE",  # Pruned: perm=-0.0011
+    # "HOME_STAR_IMPACT_SCORE",  # Pruned: perm=-0.0002
+    # "HOME_PLAYER_MIN_LOAD_7D",  # Pruned: perm=-0.0021 (2nd most negative!)
+    # "HOME_TIME_ZONE_DELTA",  # Pruned: perm=0.0007
+    # "HOME_E_OFF_RATING",  # Pruned: perm=0.0002
+    # "HOME_E_DEF_RATING",  # Pruned: perm=0.0006
+    
+    # Away context pruned
+    # "AWAY_WIN_PCT_EWMA_10",  # Pruned: perm=0.0002
+    # "AWAY_OFF_RATING_EWMA_10",  # Pruned: perm=-0.0002
+    # "AWAY_NET_RATING_EWMA_5",  # Pruned: perm=-0.0006
+    # "AWAY_REST_DAYS",  # Pruned: perm=0.0005
+    # "AWAY_IS_B2B",  # Pruned: perm=-0.0013
+    # "AWAY_WIN_STREAK",  # Pruned: perm=0.0002
+    # "AWAY_GAME_NUM",  # Pruned: perm=0.0006
+    # "AWAY_STAR_ACTIVE",  # Pruned: perm=-0.0013
+    # "AWAY_A_WIN_RATE_ROLL_10",  # Pruned: perm=0.0004
+    # "AWAY_IS_3IN4",  # Pruned: perm=0.0004
+    # "AWAY_NET_RATING_Z_ROLL_10",  # Pruned: perm=0.0006
+    # "AWAY_ROSTER_DEPTH_PIE",  # Pruned: perm=0.0 (high variance)
+    # "AWAY_OPP_ADJ_NET_10",  # Pruned: perm=0.0005
+    # "AWAY_OPP_ADJ_DEF_10",  # Pruned: perm=-0.0006
+    # "AWAY_PO_A_WIN_RATE",  # Pruned: perm=-0.0003
+    # "AWAY_E_DEF_RATING",  # Pruned: perm=0.0002
+    
+    # Interaction terms pruned
+    # "INT_ELO_X_FORM",  # Pruned: perm=0.0006 (high variance CV=3.4)
+    # "INT_HOME_B2B_X_FORM",  # Pruned: perm=0.0003
+    # "INT_SERIES_X_ELO",  # Pruned: perm=0.0002
+    # "INT_STAR_X_FORM",  # Pruned: perm=-0.0010
+    
+    # Road favorite features (May 2026)
+    # Error analysis showed model underestimates home upsets vs road favorites by ~30%
+    # 172 errors where model predicted away (road fav) but home won, vs 46 inverse errors
+    "ROAD_FAVORITE",  # Binary flag: 1 when away team has higher ELO
+    "ROAD_FAV_STRENGTH",  # How much stronger road team is (continuous)
+    "HOME_UPSET_POTENTIAL",  # log1p(road_fav_strength) - captures upset likelihood
+    "HOME_FAV_B2B",  # Home favorite on back-to-back (5.8% accuracy drop observed)
+    "BOTH_B2B",  # Both teams on B2B - fatigue may cancel out
+    
+    # Playoff context pruned
+    # "AWAY_SERIES_WINS",  # Pruned: perm=-0.00008
+    # "SERIES_LEAD",  # Pruned: perm=-0.00008
+    # "HOME_MUST_WIN",  # Pruned: perm=0.0
+    # "SERIES_HOME_LEVERAGE",  # Pruned: perm=0.0
+    # "IS_ELIMINATION_GAME",  # Pruned: perm=-0.00008
+    # "IS_BUBBLE_GAME",  # Pruned: perm=0.0
+    
+    # H2H and misc pruned
+    # "HOME_H2H_WIN_RATE",  # Pruned: perm=0.0002
+    # "PACE_MISMATCH",  # Pruned: perm=-0.0005
 ]
 
 TARGET_COL = "HOME_WIN"
+
+# Playoff-specific feature set: base features + within-series rolling stats
+PLAYOFF_FEATURE_COLS = FEATURE_COLS + [
+    "HOME_SERIES_OFF_RTG",
+    "AWAY_SERIES_OFF_RTG",
+    "HOME_SERIES_DEF_RTG",
+    "AWAY_SERIES_DEF_RTG",
+    "HOME_SERIES_NET_RTG",
+    "AWAY_SERIES_NET_RTG",
+    "DIFF_SERIES_NET_RTG",
+    "HOME_SERIES_WIN_PCT",
+    "AWAY_SERIES_WIN_PCT",
+]
 
 
 class StackingEnsemble:
@@ -445,7 +569,7 @@ def _get_optuna_distributions(name: str) -> dict:
     return {}
 
 
-def train_model(train_df: pd.DataFrame, n_optuna_trials: int = 40):
+def train_model(train_df: pd.DataFrame, n_optuna_trials: int = 50):
     available = [c for c in FEATURE_COLS if c in train_df.columns]
     missing = [c for c in FEATURE_COLS if c not in train_df.columns]
     if missing:
@@ -598,7 +722,116 @@ def train_model(train_df: pd.DataFrame, n_optuna_trials: int = 40):
     joblib.dump(stacking, STACKING_PATH)
     joblib.dump(calibrated_ensemble, CALIBRATED_ENSEMBLE_PATH)
     print(f"Saved: {MODEL_PATH}, {ENSEMBLE_PATH}, {STACKING_PATH}, {CALIBRATED_ENSEMBLE_PATH}")
+
+    print("\nTraining dedicated playoff model...")
+    try:
+        train_playoff_model(train_df, n_trials=max(1, n_optuna_trials // 2))
+    except Exception as _pe:
+        print(f"  Warning: playoff model training failed: {_pe}")
+
     return best_search, ensemble, stacking
+
+
+def train_playoff_model(df_all: pd.DataFrame, n_trials: int = 20):
+    """
+    Train a specialized model on playoff games only.
+
+    Uses the same ensemble architecture but:
+    - Only trains on IS_PLAYOFF == 1 games
+    - Uses heavier recency weighting (lambda=0.05 instead of 0.02)
+    - Uses all playoff feature columns including within-series stats
+    - n_splits=3 (smaller dataset ~1,300 games)
+    - Saves to PLAYOFF_MODEL_PATH
+    """
+    if "IS_PLAYOFF" not in df_all.columns:
+        print("  Skipping playoff model: IS_PLAYOFF column not found.")
+        return None
+
+    po_df = df_all[df_all["IS_PLAYOFF"] == 1].copy()
+    print(f"  Playoff training games: {len(po_df)}")
+    if len(po_df) < 100:
+        print("  Skipping playoff model: fewer than 100 playoff games in training set.")
+        return None
+
+    available = [c for c in PLAYOFF_FEATURE_COLS if c in po_df.columns]
+    missing = [c for c in PLAYOFF_FEATURE_COLS if c not in po_df.columns]
+    if missing:
+        print(f"  Playoff features not in data (skipped): {missing}")
+
+    X_po = po_df[available]
+    y_po = po_df[TARGET_COL]
+
+    recency_weights = compute_recency_weights(po_df, lam=0.05)
+    print(f"  Recency weights (lam=0.05): min={recency_weights.min():.2f}, "
+          f"max={recency_weights.max():.2f}")
+
+    tscv = TimeSeriesSplit(n_splits=3)
+    candidates = [
+        _lr_heavy_pipeline(),
+        _lr_medium_pipeline(),
+        _lr_sparse_pipeline(),
+        _lr_light_pipeline(),
+        _lgbm_pipeline(),
+        _xgb_pipeline(),
+        _catboost_pipeline(),
+        _mlp_pipeline(),
+    ]
+
+    all_searches = []
+    warnings.filterwarnings("ignore", category=UserWarning)
+    warnings.filterwarnings("ignore", category=FutureWarning)
+
+    for pipeline, param_grid, name in candidates:
+        print(f"  Tuning {name} (playoff)...")
+        sw_params = ({} if name in _NO_SAMPLE_WEIGHT
+                     else {"clf__sample_weight": recency_weights})
+        optuna_dist = _get_optuna_distributions(name)
+        if _OPTUNA_AVAILABLE and name in _OPTUNA_MODELS and optuna_dist:
+            search = OptunaSearchCV(
+                pipeline, optuna_dist, cv=tscv, scoring="roc_auc",
+                n_trials=n_trials, n_jobs=-1, verbose=0,
+                random_state=42,
+            )
+        else:
+            search = GridSearchCV(
+                pipeline, param_grid, cv=tscv,
+                scoring="roc_auc", n_jobs=-1, verbose=0,
+            )
+        search.fit(X_po, y_po, **sw_params)
+        all_searches.append(search)
+        print(f"    Best CV AUC: {search.best_score_:.4f}  params: {search.best_params_}")
+
+    cv_scores = np.array([s.best_score_ for s in all_searches])
+    exp_scores = np.exp(cv_scores - cv_scores.max())
+    weights = (exp_scores / exp_scores.sum()).tolist()
+    ensemble = EnsembleClassifier(all_searches, weights=weights)
+
+    model_names = [c[2] for c in candidates]
+    print(f"\n  Playoff ensemble weights (softmax of CV AUC):")
+    for name_w, score, w in zip(model_names, cv_scores, weights):
+        print(f"    {name_w}: CV AUC {score:.4f} -> weight {w:.3f}")
+
+    # OOF calibration with KFold(n_splits=3)
+    print("  Calibrating playoff ensemble on OOF predictions...")
+    kf_oof = KFold(n_splits=3, shuffle=False)
+    oof_preds = np.zeros((len(X_po), len(all_searches)))
+    for i, search in enumerate(all_searches):
+        oof_preds[:, i] = cross_val_predict(
+            search.best_estimator_, X_po, y_po,
+            cv=kf_oof, method="predict_proba",
+        )[:, 1]
+
+    weights_arr = np.array(weights)
+    ensemble_oof_probs = (oof_preds * weights_arr[None, :]).sum(axis=1) / weights_arr.sum()
+    iso_cal = IsotonicRegression(out_of_bounds="clip")
+    iso_cal.fit(ensemble_oof_probs, y_po)
+    calibrated_po = CalibratedEnsemble(ensemble, iso_cal)
+    print(f"  Calibration fitted on {len(y_po)} OOF predictions")
+
+    os.makedirs("models", exist_ok=True)
+    joblib.dump(calibrated_po, PLAYOFF_MODEL_PATH)
+    print(f"  Playoff model saved to {PLAYOFF_MODEL_PATH}")
+    return calibrated_po
 
 
 def load_model(path: str = MODEL_PATH):

@@ -1,17 +1,21 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
   getTeams,
   predictGame,
   getMe,
   logout,
+  getTodaysGames,
   type Team,
   type PredictResponse,
   type RecentPrediction,
+  type TodayGame,
+  type InjuryReport,
 } from '../api/client'
 import TeamSelector from '../components/TeamSelector'
 import PredictionResult from '../components/PredictionResult'
 import RecentPredictions from '../components/RecentPredictions'
+import TodaysGames from '../components/TodaysGames'
 
 interface DashboardProps {
   onLogout: () => void
@@ -32,6 +36,15 @@ export default function Dashboard({ onLogout }: DashboardProps) {
   const [username, setUsername] = useState('admin')
   const [teamsLoading, setTeamsLoading] = useState(true)
 
+  // Today's games state
+  const [todaysGames, setTodaysGames] = useState<TodayGame[]>([])
+  const [tomorrowGames, setTomorrowGames] = useState<TodayGame[]>([])
+  const [todaysInjuries, setTodaysInjuries] = useState<InjuryReport>({})
+  const [gamesLoading, setGamesLoading] = useState(true)
+
+  // Ref to scroll prediction panel into view when triggered from game card
+  const predictionPanelRef = useRef<HTMLDivElement>(null)
+
   useEffect(() => {
     getTeams()
       .then(setTeams)
@@ -50,6 +63,15 @@ export default function Dashboard({ onLogout }: DashboardProps) {
         // ignore corrupt storage
       }
     }
+
+    getTodaysGames()
+      .then((data) => {
+        setTodaysGames(data.games)
+        setTomorrowGames(data.tomorrow_games ?? [])
+        setTodaysInjuries(data.injuries)
+      })
+      .catch(() => {})
+      .finally(() => setGamesLoading(false))
   }, [])
 
   const handlePredict = async (e: React.FormEvent) => {
@@ -84,6 +106,51 @@ export default function Dashboard({ onLogout }: DashboardProps) {
         awayName,
         isPlayoff,
         spread: spread !== '' ? parseFloat(spread) : null,
+        result: res,
+        timestamp: new Date().toISOString(),
+      }
+      const updated = [entry, ...history].slice(0, 10)
+      setHistory(updated)
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(updated))
+    } catch (err: unknown) {
+      const msg =
+        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
+        'Prediction failed. Is the backend running?'
+      setError(msg)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handlePredictFromGame = async (home: string, away: string) => {
+    setHomeTeam(home)
+    setAwayTeam(away)
+    setIsPlayoff(false)
+    setSpread('')
+    setError('')
+    setResult(null)
+    setLoading(true)
+    predictionPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    try {
+      const res = await predictGame({
+        home_team: home,
+        away_team: away,
+        is_playoff: false,
+        spread: null,
+        injuries: Object.keys(todaysInjuries).length > 0 ? todaysInjuries : null,
+      })
+      setResult(res)
+
+      const homeName = teams.find((t) => t.abbr === home)?.name ?? home
+      const awayName = teams.find((t) => t.abbr === away)?.name ?? away
+      const entry: RecentPrediction = {
+        id: Date.now().toString(),
+        homeTeam: home,
+        awayTeam: away,
+        homeName,
+        awayName,
+        isPlayoff: false,
+        spread: null,
         result: res,
         timestamp: new Date().toISOString(),
       }
@@ -178,9 +245,19 @@ export default function Dashboard({ onLogout }: DashboardProps) {
 
       {/* Main content */}
       <main className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 py-8">
+
+        {/* Today's Games */}
+        <TodaysGames
+          games={todaysGames}
+          tomorrowGames={tomorrowGames}
+          injuries={todaysInjuries}
+          onPredict={handlePredictFromGame}
+          isLoading={gamesLoading}
+        />
+
         <div className="flex gap-6 items-start">
           {/* Prediction panel */}
-          <div className="flex-1 min-w-0">
+          <div className="flex-1 min-w-0" ref={predictionPanelRef}>
             <div className="glass-card rounded-2xl p-6 sm:p-8">
               {/* Card header */}
               <div className="flex items-center gap-3 mb-7">
@@ -352,6 +429,7 @@ export default function Dashboard({ onLogout }: DashboardProps) {
                     awayProb={result.away_win_prob}
                     winner={result.predicted_winner}
                     confidence={result.confidence}
+                    threshold={result.threshold}
                   />
                 )}
               </AnimatePresence>

@@ -60,6 +60,7 @@ STATS_TO_ROLL = [
 ]
 
 DIFF_STATS = [
+    ("PLAYER_MIN_LOAD_7D", None),
     ("OFF_RATING", 10), ("OFF_RATING", 5),
     ("DEF_RATING", 10), ("DEF_RATING", 5),
     ("NET_RATING", 10), ("NET_RATING", 5),
@@ -117,6 +118,8 @@ DIFF_STATS = [
     ("SCREEN_ASSISTS", None), ("BOX_OUTS", None),
     # Prior-season estimated metrics (regression-adjusted, no window needed)
     ("E_NET_RATING", None), ("E_OFF_RATING", None), ("E_DEF_RATING", None), ("E_PACE", None),
+    # Within-series performance against current playoff opponent
+    ("SERIES_NET_RTG", None),
 ]
 
 EWMA_DIFF_STATS = [
@@ -771,6 +774,60 @@ def compute_momentum(df: pd.DataFrame) -> pd.DataFrame:
     return df.sort_values(["GAME_DATE", "GAME_ID"]).reset_index(drop=True)
 
 
+def compute_rolling_minutes_load(df: pd.DataFrame) -> pd.DataFrame:
+    """Compute rolling 7-day team minutes load per team-game (excludes the current game).
+
+    Uses the raw MIN column (team total player-minutes, typically 240 per regulation game).
+    A team that played 3 games in the last 7 days has a load of ~720, signalling fatigue
+    beyond what back-to-back flags capture.
+    """
+    df = df.copy().sort_values(["TEAM_ID", "GAME_DATE"])
+    df["_GD_DT"] = pd.to_datetime(df["GAME_DATE"])
+
+    if "MIN" not in df.columns:
+        df["PLAYER_MIN_LOAD_7D"] = 0.0
+        return df.drop(columns=["_GD_DT"]).sort_values(["GAME_DATE", "GAME_ID"]).reset_index(drop=True)
+
+    df["_MIN_NUM"] = pd.to_numeric(df["MIN"], errors="coerce").fillna(240.0)
+
+    result_parts = []
+    for _team_id, grp in df.groupby("TEAM_ID", sort=False):
+        grp = grp.sort_values("_GD_DT").copy()
+        dates = grp["_GD_DT"].values.astype("datetime64[D]")
+        mins = grp["_MIN_NUM"].values
+        loads = np.empty(len(grp), dtype=float)
+        for i in range(len(grp)):
+            cutoff = dates[i] - np.timedelta64(7, "D")
+            mask = (dates >= cutoff) & (dates < dates[i])
+            loads[i] = float(mins[mask].sum())
+        grp["PLAYER_MIN_LOAD_7D"] = loads
+        result_parts.append(grp)
+
+    df = pd.concat(result_parts)
+    df = df.drop(columns=["_GD_DT", "_MIN_NUM"])
+    return df.sort_values(["GAME_DATE", "GAME_ID"]).reset_index(drop=True)
+
+
+def add_elimination_flag(game_df: pd.DataFrame) -> pd.DataFrame:
+    """Flag playoff games where at least one team faces elimination (one loss = out).
+
+    A team faces elimination when the opponent holds 3 wins in the best-of-7 series.
+    IS_ELIMINATION_GAME is 0 for all regular-season games.
+    """
+    if not {"HOME_SERIES_WINS", "AWAY_SERIES_WINS"}.issubset(game_df.columns):
+        game_df = game_df.copy()
+        game_df["IS_ELIMINATION_GAME"] = 0
+        return game_df
+
+    playoff_flag = game_df.get("IS_PLAYOFF", pd.Series(0, index=game_df.index))
+    game_df = game_df.copy()
+    game_df["IS_ELIMINATION_GAME"] = (
+        ((game_df["HOME_SERIES_WINS"] == 3) | (game_df["AWAY_SERIES_WINS"] == 3)) &
+        (playoff_flag == 1)
+    ).astype(int)
+    return game_df
+
+
 def _per_team_hca(df: pd.DataFrame) -> dict:
     """Compute per-team home court advantage in ELO points from historical win rates.
     A team with a larger home/away differential gets a higher HCA than the flat 100-pt default."""
@@ -1064,6 +1121,147 @@ def compute_h2h_features(game_df: pd.DataFrame) -> pd.DataFrame:
     return game_df
 
 
+def compute_within_series_stats(game_df: pd.DataFrame) -> pd.DataFrame:
+    """
+    For each playoff game, compute rolling stats for each team
+    against this specific opponent in the current series.
+
+    Adds columns:
+    - HOME_SERIES_OFF_RTG: home team's avg offensive rating in this series (excluding current game)
+    - AWAY_SERIES_OFF_RTG: same for away team
+    - HOME_SERIES_DEF_RTG: home team's avg defensive rating in this series
+    - AWAY_SERIES_DEF_RTG: same for away team
+    - HOME_SERIES_NET_RTG: home off - def (or direct net rating avg)
+    - AWAY_SERIES_NET_RTG: away off - def
+    - DIFF_SERIES_NET_RTG: home - away
+    - HOME_SERIES_WIN_PCT: home team win% in this series so far
+    - AWAY_SERIES_WIN_PCT: away team win% in this series so far
+
+    Regular season games get NaN for all columns.
+    """
+    game_df = game_df.copy().sort_values(["GAME_DATE", "GAME_ID"]).reset_index(drop=True)
+
+    new_cols = [
+        "HOME_SERIES_OFF_RTG", "AWAY_SERIES_OFF_RTG",
+        "HOME_SERIES_DEF_RTG", "AWAY_SERIES_DEF_RTG",
+        "HOME_SERIES_NET_RTG", "AWAY_SERIES_NET_RTG",
+        "DIFF_SERIES_NET_RTG",
+        "HOME_SERIES_WIN_PCT", "AWAY_SERIES_WIN_PCT",
+    ]
+    for col in new_cols:
+        game_df[col] = np.nan
+
+    playoff_mask = game_df.get("IS_PLAYOFF", pd.Series(0, index=game_df.index)) == 1
+    if not playoff_mask.any():
+        return game_df
+
+    has_off = "HOME_OFF_RATING" in game_df.columns and "AWAY_OFF_RATING" in game_df.columns
+    has_def = "HOME_DEF_RATING" in game_df.columns and "AWAY_DEF_RATING" in game_df.columns
+    has_net = "HOME_NET_RATING" in game_df.columns and "AWAY_NET_RATING" in game_df.columns
+    has_pts = "HOME_PTS" in game_df.columns and "AWAY_PTS" in game_df.columns
+
+    playoff = game_df[playoff_mask].copy()
+    playoff["_SK"] = playoff.apply(
+        lambda r: (
+            r["SEASON"],
+            min(str(r["HOME_TEAM_ID"]), str(r["AWAY_TEAM_ID"])),
+            max(str(r["HOME_TEAM_ID"]), str(r["AWAY_TEAM_ID"])),
+        ),
+        axis=1,
+    )
+
+    def _nanmean(lst):
+        vals = [v for v in lst if pd.notna(v)]
+        return float(np.mean(vals)) if vals else np.nan
+
+    for _key, grp in playoff.groupby("_SK", sort=True):
+        grp = grp.sort_values(["GAME_DATE", "GAME_ID"]).reset_index(drop=False)
+        # "index" column now holds original game_df integer positions
+
+        for i in range(1, len(grp)):  # game 0 has no prior series games
+            df_idx = grp.iloc[i]["index"]
+            row = grp.iloc[i]
+            home_team = str(row["HOME_TEAM_ID"])
+            away_team = str(row["AWAY_TEAM_ID"])
+
+            h_off, h_def, h_net, h_wins = [], [], [], []
+            a_off, a_def, a_net, a_wins = [], [], [], []
+
+            for j in range(i):
+                p = grp.iloc[j]
+                ph = str(p["HOME_TEAM_ID"])
+
+                # Accumulate stats for the current game's home team
+                if ph == home_team:
+                    if has_off:
+                        h_off.append(p["HOME_OFF_RATING"])
+                    if has_def:
+                        h_def.append(p["HOME_DEF_RATING"])
+                    if has_net:
+                        h_net.append(p["HOME_NET_RATING"])
+                    elif has_pts:
+                        h_net.append(p["HOME_PTS"] - p["AWAY_PTS"])
+                    h_wins.append(1 if p["HOME_WIN"] == 1 else 0)
+                else:
+                    if has_off:
+                        h_off.append(p["AWAY_OFF_RATING"])
+                    if has_def:
+                        h_def.append(p["AWAY_DEF_RATING"])
+                    if has_net:
+                        h_net.append(p["AWAY_NET_RATING"])
+                    elif has_pts:
+                        h_net.append(p["AWAY_PTS"] - p["HOME_PTS"])
+                    h_wins.append(0 if p["HOME_WIN"] == 1 else 1)
+
+                # Accumulate stats for the current game's away team
+                if ph == away_team:
+                    if has_off:
+                        a_off.append(p["HOME_OFF_RATING"])
+                    if has_def:
+                        a_def.append(p["HOME_DEF_RATING"])
+                    if has_net:
+                        a_net.append(p["HOME_NET_RATING"])
+                    elif has_pts:
+                        a_net.append(p["HOME_PTS"] - p["AWAY_PTS"])
+                    a_wins.append(1 if p["HOME_WIN"] == 1 else 0)
+                else:
+                    if has_off:
+                        a_off.append(p["AWAY_OFF_RATING"])
+                    if has_def:
+                        a_def.append(p["AWAY_DEF_RATING"])
+                    if has_net:
+                        a_net.append(p["AWAY_NET_RATING"])
+                    elif has_pts:
+                        a_net.append(p["AWAY_PTS"] - p["HOME_PTS"])
+                    a_wins.append(0 if p["HOME_WIN"] == 1 else 1)
+
+            h_off_m = _nanmean(h_off)
+            h_def_m = _nanmean(h_def)
+            h_net_m = (_nanmean(h_net) if h_net
+                       else (h_off_m - h_def_m
+                             if pd.notna(h_off_m) and pd.notna(h_def_m) else np.nan))
+            a_off_m = _nanmean(a_off)
+            a_def_m = _nanmean(a_def)
+            a_net_m = (_nanmean(a_net) if a_net
+                       else (a_off_m - a_def_m
+                             if pd.notna(a_off_m) and pd.notna(a_def_m) else np.nan))
+
+            game_df.at[df_idx, "HOME_SERIES_OFF_RTG"] = h_off_m
+            game_df.at[df_idx, "HOME_SERIES_DEF_RTG"] = h_def_m
+            game_df.at[df_idx, "HOME_SERIES_NET_RTG"] = h_net_m
+            game_df.at[df_idx, "HOME_SERIES_WIN_PCT"] = _nanmean(h_wins) if h_wins else np.nan
+            game_df.at[df_idx, "AWAY_SERIES_OFF_RTG"] = a_off_m
+            game_df.at[df_idx, "AWAY_SERIES_DEF_RTG"] = a_def_m
+            game_df.at[df_idx, "AWAY_SERIES_NET_RTG"] = a_net_m
+            game_df.at[df_idx, "AWAY_SERIES_WIN_PCT"] = _nanmean(a_wins) if a_wins else np.nan
+            if pd.notna(h_net_m) and pd.notna(a_net_m):
+                game_df.at[df_idx, "DIFF_SERIES_NET_RTG"] = h_net_m - a_net_m
+
+    covered = game_df["HOME_SERIES_NET_RTG"].notna().sum()
+    print(f"  Within-series stats: {covered} playoff games with prior series data")
+    return game_df
+
+
 def compute_series_context(game_df: pd.DataFrame) -> pd.DataFrame:
     """For each playoff game, compute pre-game series state (no leakage).
     Regular season games get 0 for all columns."""
@@ -1151,6 +1349,38 @@ def compute_interaction_features(game_df: pd.DataFrame) -> pd.DataFrame:
 
     if "DIFF_STAR_IMPACT_SCORE" in game_df.columns and "DIFF_NET_RATING_EWMA_10" in game_df.columns:
         game_df["INT_STAR_X_FORM"] = game_df["DIFF_STAR_IMPACT_SCORE"] * game_df["DIFF_NET_RATING_EWMA_10"]
+
+    # --------------------------------------------------------------------------
+    # Road favorite features (May 2026)
+    # Error analysis shows model severely underestimates home upsets vs road favorites:
+    # - 172 errors: predicted away win, actual home win (underrated home)
+    # - 46 errors: predicted home win, actual away win (overrated home)
+    # Model miscalibrated especially for strong road favorites (predicted 7% home, actual 37%).
+    # --------------------------------------------------------------------------
+    if "DIFF_ELO" in game_df.columns:
+        # ROAD_FAVORITE: 1 when away team has higher ELO (DIFF_ELO < 0)
+        game_df["ROAD_FAVORITE"] = (game_df["DIFF_ELO"] < 0).astype(int)
+        
+        # ROAD_FAV_STRENGTH: how much stronger the road team is (0 for home favorite games)
+        # Positive = stronger road favorite, captures upset potential magnitude
+        game_df["ROAD_FAV_STRENGTH"] = np.clip(-game_df["DIFF_ELO"], 0, None)
+        
+        # HOME_UPSET_POTENTIAL: interaction of road favorite strength with home court
+        # Higher = more upset potential (strong road fav + home court = undervalued)
+        # Uses log1p to dampen extreme values while preserving signal
+        game_df["HOME_UPSET_POTENTIAL"] = np.log1p(game_df["ROAD_FAV_STRENGTH"])
+    
+    # Home favorite on B2B: these games have 5.8% worse accuracy, add explicit interaction
+    if "DIFF_ELO" in game_df.columns and "HOME_IS_B2B" in game_df.columns:
+        game_df["HOME_FAV_B2B"] = (
+            (game_df["DIFF_ELO"] > 0).astype(int) * game_df["HOME_IS_B2B"]
+        )
+    
+    # Both teams on B2B: fatigue effects may cancel out differently
+    if "HOME_IS_B2B" in game_df.columns and "AWAY_IS_B2B" in game_df.columns:
+        game_df["BOTH_B2B"] = (
+            game_df["HOME_IS_B2B"] * game_df["AWAY_IS_B2B"]
+        )
 
     return game_df
 
@@ -1467,6 +1697,9 @@ def run_preprocessing() -> tuple:
     print("Computing rest days and back-to-back flags...")
     df = compute_rest_days(df)
 
+    print("Computing rolling 7-day player minutes load (fatigue signal)...")
+    df = compute_rolling_minutes_load(df)
+
     print("Computing schedule cluster fatigue (3-in-4)...")
     df = compute_schedule_clusters(df)
 
@@ -1557,6 +1790,20 @@ def run_preprocessing() -> tuple:
 
     print("Computing playoff series context...")
     game_df = compute_series_context(game_df)
+
+    print("Computing within-series performance stats...")
+    game_df = compute_within_series_stats(game_df)
+
+    print("Adding elimination game flag...")
+    game_df = add_elimination_flag(game_df)
+
+    print("Adding Denver altitude home-game flag...")
+    if "HOME_TEAM_ABBREVIATION" in game_df.columns:
+        game_df["HOME_IS_ALTITUDE_GAME"] = (
+            game_df["HOME_TEAM_ABBREVIATION"] == "DEN"
+        ).astype(int)
+    else:
+        game_df["HOME_IS_ALTITUDE_GAME"] = 0
 
     print("Computing interaction features...")
     game_df = compute_interaction_features(game_df)
