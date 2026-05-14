@@ -7,3 +7,4 @@ joblib
 pandas
 numpy
 scikit-learn
+nba_api>=1.4.0

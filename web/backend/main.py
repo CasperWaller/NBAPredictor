@@ -4,13 +4,14 @@ import json
 import time
 import warnings
 from pathlib import Path
-from datetime import datetime, timedelta
-from typing import Optional
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Optional
 
 import numpy as np
+import numbers
 import pandas as pd
 import joblib
-from fastapi import FastAPI, HTTPException, Depends, status
+from fastapi import FastAPI, HTTPException, Depends, Query, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import OAuth2PasswordBearer
 from pydantic import BaseModel
@@ -59,6 +60,24 @@ ODDS_API_KEY = os.getenv("ODDS_API_KEY")
 
 MODELS_DIR = PROJECT_ROOT / "models"
 FEATURES_PATH = PROJECT_ROOT / "data" / "processed" / "features.csv"
+
+
+def _env_float(name: str, default: float, *, lo: float, hi: float) -> float:
+    raw = os.getenv(name)
+    if raw is None or str(raw).strip() == "":
+        return default
+    try:
+        return max(lo, min(float(raw), hi))
+    except (TypeError, ValueError):
+        return default
+
+
+# ESPN/injury payload for /today and /schedule — default 45s (env LIVE_SCHEDULE_CACHE_SECONDS).
+_TODAY_CACHE_TTL = _env_float("LIVE_SCHEDULE_CACHE_SECONDS", 45.0, lo=10.0, hi=600.0)
+_SCHEDULE_CACHE_TTL = _TODAY_CACHE_TTL
+
+# Latest GAME_DATE in features.csv (invalidated when file mtime changes).
+_features_meta_cache: dict[str, Any] = {"mtime": None, "max_game_date": None, "rows": None}
 
 # ── NBA Teams ──────────────────────────────────────────────────────────────────
 NBA_TEAMS: dict[str, str] = {
@@ -111,9 +130,16 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/login")
 _model = None
 _playoff_model = None
 
-# Simple in-memory cache for /today — refreshed every 5 minutes.
+# Simple in-memory cache for /today — see LIVE_SCHEDULE_CACHE_SECONDS.
 _today_cache: dict = {"data": None, "ts": 0.0}
-_TODAY_CACHE_TTL = 300.0  # seconds
+
+# Per-date cache for /schedule (same TTL as /today).
+_schedule_cache: dict[str, dict[str, Any]] = {}
+
+# Player search uses static package data; game logs hit stats.nba.com.
+_player_gamelog_cache: dict[str, dict[str, Any]] = {}
+_PLAYER_GAMELOG_TTL = 600.0
+_players_static: list[dict] | None = None
 
 
 def _get_model():
@@ -182,7 +208,46 @@ def _get_features_df() -> pd.DataFrame:
     return df.sort_values("GAME_DATE").reset_index(drop=True)
 
 
-# ── Prediction helpers (inlined from src/predict.py with absolute paths) ───────
+def _get_features_csv_meta() -> dict[str, Any]:
+    """Summary of features.csv for ops (mtime + max GAME_DATE); re-reads when file changes."""
+    global _features_meta_cache
+    if not FEATURES_PATH.exists():
+        return {
+            "features_csv_exists": False,
+            "features_csv_path": str(FEATURES_PATH),
+        }
+    try:
+        mtime = FEATURES_PATH.stat().st_mtime
+    except OSError:
+        return {
+            "features_csv_exists": False,
+            "features_csv_path": str(FEATURES_PATH),
+        }
+    if _features_meta_cache.get("mtime") == mtime:
+        return {
+            "features_csv_exists": True,
+            "features_csv_path": str(FEATURES_PATH),
+            "features_csv_mtime_iso": datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat(),
+            "features_csv_max_game_date": _features_meta_cache.get("max_game_date"),
+            "features_csv_row_count": _features_meta_cache.get("rows"),
+        }
+    try:
+        s = pd.read_csv(FEATURES_PATH, usecols=["GAME_DATE"])
+        mx = str(s["GAME_DATE"].max()) if len(s) else None
+        rows = int(len(s))
+    except Exception as exc:
+        print(f"[features_meta] read failed: {exc}")
+        mx, rows = None, None
+    _features_meta_cache["mtime"] = mtime
+    _features_meta_cache["max_game_date"] = mx
+    _features_meta_cache["rows"] = rows
+    return {
+        "features_csv_exists": True,
+        "features_csv_path": str(FEATURES_PATH),
+        "features_csv_mtime_iso": datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat(),
+        "features_csv_max_game_date": mx,
+        "features_csv_row_count": rows,
+    }
 
 def _diff_stat_key(diff_col: str) -> str:
     key = diff_col[5:]  # strip "DIFF_"
@@ -338,6 +403,37 @@ def _format_game_time(iso_timestamp: str) -> str:
             return iso_timestamp
 
 
+def _current_nba_season_str() -> str:
+    """NBA season string e.g. 2025-26 for use with stats.nba.com."""
+    from src.live import et_today_calendar_date  # type: ignore[import]
+
+    d = et_today_calendar_date()
+    if d.month >= 7:
+        y1, y2 = d.year, d.year + 1
+    else:
+        y1, y2 = d.year - 1, d.year
+    return f"{y1}-{str(y2)[2:]}"
+
+
+def _team_snapshot_suffixes() -> set[str]:
+    keys: set[str] = set()
+    for c in FEATURE_COLS:
+        if c.startswith("HOME_"):
+            keys.add(c[5:])
+        elif c.startswith("AWAY_"):
+            keys.add(c[5:])
+    return keys
+
+
+def _get_static_players() -> list[dict]:
+    global _players_static
+    if _players_static is None:
+        from nba_api.stats.static import players as nba_players  # type: ignore[import-untyped]
+
+        _players_static = nba_players.get_players()
+    return _players_static
+
+
 # ── Auth ───────────────────────────────────────────────────────────────────────
 
 def _create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
@@ -388,11 +484,14 @@ async def health():
         (MODELS_DIR / f).exists()
         for f in ["calibrated_ensemble.pkl", "ensemble.pkl", "best_model.pkl"]
     )
+    meta = _get_features_csv_meta()
     return {
         "status": "ok",
         "src_import_ok": _SRC_OK,
         "model_available": model_found,
         "features_available": FEATURES_PATH.exists(),
+        "live_schedule_cache_ttl_seconds": _TODAY_CACHE_TTL,
+        **meta,
     }
 
 
@@ -418,21 +517,29 @@ async def get_teams():
 
 
 @app.get("/today")
-async def get_today(current_user: str = Depends(_get_current_user)):
+async def get_today(
+    response: Response,
+    refresh: bool = Query(False, description="Bypass server cache; refetch ESPN, injuries, and odds"),
+    current_user: str = Depends(_get_current_user),
+):
     """Return today's scheduled games and current injury report.
 
-    Response is cached for 5 minutes so the frontend can poll without
-    hammering the external NBA / ESPN APIs.
+    Response is cached (default ~45s, env LIVE_SCHEDULE_CACHE_SECONDS) so the frontend
+    can poll without hammering ESPN. Use refresh=true to bypass.
     """
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+    response.headers["Pragma"] = "no-cache"
+
     now = time.time()
     if (
-        _today_cache["data"] is not None
+        not refresh
+        and _today_cache["data"] is not None
         and (now - _today_cache["ts"]) < _TODAY_CACHE_TTL
     ):
         return _today_cache["data"]
 
     try:
-        from src.live import fetch_todays_games, fetch_tomorrows_games, fetch_injury_report  # type: ignore[import]
+        from src.live import fetch_injury_report, fetch_todays_games, fetch_tomorrows_games  # type: ignore[import]
 
         games = fetch_todays_games()
         tomorrow_games = fetch_tomorrows_games()
@@ -447,9 +554,13 @@ async def get_today(current_user: str = Depends(_get_current_user)):
     # Enrich games with live Vegas spreads if API key is configured
     if ODDS_API_KEY:
         try:
+            from src.live import (  # type: ignore[import]
+                et_today_calendar_date,
+                is_nba_playoff_heuristic_calendar_date,
+            )
             from src.odds_live import get_live_odds
 
-            live_odds = get_live_odds(ODDS_API_KEY)
+            live_odds = get_live_odds(ODDS_API_KEY, force_refresh=refresh)
             
             # Enrich ESPN games with spreads
             for game in games:
@@ -480,6 +591,9 @@ async def get_today(current_user: str = Depends(_get_current_user)):
                         "home_score": None,
                         "away_score": None,
                         "home_spread": odds_info.get("home_spread"),
+                        "is_playoff": is_nba_playoff_heuristic_calendar_date(
+                            et_today_calendar_date()
+                        ),
                     })
                     print(f"[today] Added missing game from odds API: {key}")
         except Exception as exc:
@@ -488,6 +602,273 @@ async def get_today(current_user: str = Depends(_get_current_user)):
     result = {"games": games, "tomorrow_games": tomorrow_games, "injuries": injuries}
     _today_cache["data"] = result
     _today_cache["ts"] = now
+    return result
+
+
+@app.get("/schedule")
+async def get_schedule(
+    response: Response,
+    schedule_date: str = Query(..., alias="date", description="Calendar date YYYY-MM-DD"),
+    team: Optional[str] = Query(None, description="Optional team abbreviation filter"),
+    refresh: bool = Query(False, description="Bypass server cache for this date"),
+    current_user: str = Depends(_get_current_user),
+):
+    """NBA games on a single calendar date (ESPN scoreboard), with optional team filter."""
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+    response.headers["Pragma"] = "no-cache"
+    try:
+        cal = date.fromisoformat(schedule_date.strip())
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date; use YYYY-MM-DD")
+
+    team_f = (team or "").strip().upper() or None
+    if team_f is not None and team_f not in NBA_TEAMS:
+        raise HTTPException(status_code=400, detail=f"Unknown team: {team_f}")
+
+    cache_key = f"{schedule_date}|{team_f or ''}"
+    now = time.time()
+    ent = _schedule_cache.get(cache_key)
+    if not refresh and ent and (now - ent["ts"]) < _SCHEDULE_CACHE_TTL:
+        return ent["data"]
+
+    from src.live import fetch_games_for_calendar_date, et_today_calendar_date  # type: ignore[import]
+
+    try:
+        games = fetch_games_for_calendar_date(cal)
+    except Exception as exc:
+        print(f"[schedule] fetch failed: {exc}")
+        games = []
+
+    if ODDS_API_KEY and cal == et_today_calendar_date():
+        try:
+            from src.live import is_nba_playoff_heuristic_calendar_date  # type: ignore[import]
+            from src.odds_live import get_live_odds
+
+            live_odds = get_live_odds(ODDS_API_KEY, force_refresh=refresh)
+
+            for game in games:
+                key = f"{game['home_team']}_{game['away_team']}"
+                if key in live_odds:
+                    game["home_spread"] = live_odds[key]["home_spread"]
+
+            espn_game_keys = {f"{g['home_team']}_{g['away_team']}" for g in games}
+            espn_game_keys.update({f"{g['away_team']}_{g['home_team']}" for g in games})
+
+            for key, odds_info in live_odds.items():
+                if key not in espn_game_keys:
+                    game_time = odds_info.get("commence_time", "TBD")
+                    if game_time and game_time != "TBD":
+                        game_time = _format_game_time(game_time)
+                    games.append(
+                        {
+                            "game_id": f"odds_{key}",
+                            "home_team": odds_info["home_team"],
+                            "away_team": odds_info["away_team"],
+                            "game_time": game_time,
+                            "status": "Scheduled",
+                            "home_score": None,
+                            "away_score": None,
+                            "home_spread": odds_info.get("home_spread"),
+                            "is_playoff": is_nba_playoff_heuristic_calendar_date(
+                                et_today_calendar_date()
+                            ),
+                        }
+                    )
+        except Exception as exc:
+            print(f"[schedule] odds fetch failed: {exc}")
+
+    if team_f is not None:
+        games = [g for g in games if g["home_team"] == team_f or g["away_team"] == team_f]
+
+    result = {"date": schedule_date, "games": games}
+    _schedule_cache[cache_key] = {"ts": now, "data": result}
+    return result
+
+
+@app.get("/teams/{team_abbr}/profile")
+async def get_team_profile(team_abbr: str, current_user: str = Depends(_get_current_user)):
+    """Latest per-team modeling inputs from processed features.csv."""
+    if not _SRC_OK:
+        raise HTTPException(status_code=503, detail=f"src.model import failed: {_SRC_ERR}")
+    abbr = team_abbr.upper().strip()
+    if abbr not in NBA_TEAMS:
+        raise HTTPException(status_code=400, detail=f"Unknown team: {abbr}")
+
+    df = _get_features_df()
+    home_rows = df[df["HOME_TEAM_ABBREVIATION"] == abbr]
+    away_rows = df[df["AWAY_TEAM_ABBREVIATION"] == abbr]
+
+    if home_rows.empty and away_rows.empty:
+        raise HTTPException(
+            status_code=404,
+            detail="No feature rows for this team. Run preprocess with current data.",
+        )
+
+    best_perspective: Optional[str] = None
+    best_row = None
+    for perspective, rows in [("HOME", home_rows), ("AWAY", away_rows)]:
+        if not rows.empty:
+            row = rows.iloc[-1]
+            if best_row is None or row["GAME_DATE"] > best_row["GAME_DATE"]:
+                best_perspective, best_row = perspective, row
+
+    prefix = (best_perspective or "HOME") + "_"
+    opp_col = (
+        "AWAY_TEAM_ABBREVIATION" if best_perspective == "HOME" else "HOME_TEAM_ABBREVIATION"
+    )
+    opponent = str(best_row[opp_col]) if opp_col in best_row.index else ""
+
+    allowed = _team_snapshot_suffixes()
+    snapshot: dict[str, Any] = {}
+    for col in best_row.index:
+        if not isinstance(col, str) or not col.startswith(prefix):
+            continue
+        suffix = col[len(prefix) :]
+        if suffix not in allowed:
+            continue
+        val = best_row[col]
+        if pd.isna(val):
+            continue
+        if isinstance(val, bool):
+            snapshot[suffix] = val
+        elif isinstance(val, np.bool_):
+            snapshot[suffix] = bool(val)
+        elif isinstance(val, numbers.Integral):
+            snapshot[suffix] = int(val)
+        elif isinstance(val, numbers.Real):
+            snapshot[suffix] = float(val)
+        else:
+            snapshot[suffix] = str(val)
+
+    return {
+        "team": abbr,
+        "team_name": NBA_TEAMS[abbr],
+        "as_of": str(best_row["GAME_DATE"]),
+        "last_role": (best_perspective or "HOME").lower(),
+        "opponent": opponent,
+        "snapshot": snapshot,
+    }
+
+
+@app.get("/players/search")
+async def players_search(
+    q: str = Query(..., min_length=2, max_length=80),
+    limit: int = Query(25, ge=1, le=50),
+    current_user: str = Depends(_get_current_user),
+):
+    ql = q.strip().lower()
+    out: list[dict[str, Any]] = []
+    for p in _get_static_players():
+        if ql in str(p.get("full_name", "")).lower():
+            out.append(
+                {
+                    "id": int(p["id"]),
+                    "full_name": p.get("full_name", ""),
+                    "is_active": bool(p.get("is_active", False)),
+                }
+            )
+            if len(out) >= limit:
+                break
+    return {"results": out}
+
+
+@app.get("/players/{player_id}/gamelog")
+async def player_gamelog(
+    player_id: int,
+    season: Optional[str] = Query(None, description="NBA season e.g. 2025-26"),
+    last_n: int = Query(10, ge=1, le=82),
+    current_user: str = Depends(_get_current_user),
+):
+    season_str = (season or "").strip() or _current_nba_season_str()
+    if len(season_str) != 7 or season_str[4] != "-":
+        raise HTTPException(status_code=400, detail="season must look like 2025-26")
+
+    cache_key = f"{player_id}|{season_str}|{last_n}"
+    now = time.time()
+    ent = _player_gamelog_cache.get(cache_key)
+    if ent and (now - ent["ts"]) < _PLAYER_GAMELOG_TTL:
+        return ent["data"]
+
+    try:
+        from nba_api.stats.endpoints.playergamelog import PlayerGameLog  # type: ignore[import-untyped]
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"nba_api unavailable: {exc}") from exc
+
+    try:
+        gamelog = PlayerGameLog(
+            player_id=str(player_id),
+            season=season_str,
+            season_type_all_star="Regular Season",
+            timeout=25,
+        )
+        frames = gamelog.get_data_frames()
+        df = frames[0] if frames else pd.DataFrame()
+    except Exception as exc:
+        print(f"[gamelog] nba_api error: {exc}")
+        raise HTTPException(
+            status_code=502, detail="Could not load game log from stats.nba.com"
+        ) from exc
+
+    if df.empty:
+        result: dict[str, Any] = {
+            "player_id": player_id,
+            "season": season_str,
+            "games": [],
+            "message": "No regular-season games for this player and season.",
+        }
+        _player_gamelog_cache[cache_key] = {"ts": now, "data": result}
+        return result
+
+    sort_col = "GAME_DATE" if "GAME_DATE" in df.columns else df.columns[0]
+    df2 = df.sort_values(sort_col, ascending=False).head(last_n)
+
+    keep = [
+        c
+        for c in [
+            "GAME_DATE",
+            "MATCHUP",
+            "WL",
+            "MIN",
+            "PTS",
+            "REB",
+            "AST",
+            "FGM",
+            "FGA",
+            "FG3M",
+            "FG3A",
+            "FTM",
+            "FTA",
+            "OREB",
+            "DREB",
+            "STL",
+            "BLK",
+            "TOV",
+            "PF",
+            "PLUS_MINUS",
+        ]
+        if c in df2.columns
+    ]
+    rows: list[dict[str, Any]] = []
+    for _, row in df2[keep].iterrows():
+        rdict: dict[str, Any] = {}
+        for c in keep:
+            val = row[c]
+            if pd.isna(val):
+                rdict[c] = None
+            elif isinstance(val, (np.integer,)):
+                rdict[c] = int(val)
+            elif isinstance(val, (np.floating, float)):
+                rdict[c] = float(val)
+            else:
+                rdict[c] = str(val)
+        rows.append(rdict)
+
+    result = {
+        "player_id": player_id,
+        "season": season_str,
+        "games": rows,
+    }
+    _player_gamelog_cache[cache_key] = {"ts": now, "data": result}
     return result
 
 

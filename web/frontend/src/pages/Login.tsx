@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { motion } from 'framer-motion'
-import { login } from '../api/client'
+import { login, formatApiError } from '../api/client'
 
 interface LoginProps {
   onLogin: () => void
@@ -20,17 +20,14 @@ export default function Login({ onLogin }: LoginProps) {
       await login(username, password)
       onLogin()
     } catch (err: unknown) {
-      const msg =
-        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
-        'Login failed. Please try again.'
-      setError(msg)
+      setError(formatApiError(err, 'Login failed. Please try again.'))
     } finally {
       setLoading(false)
     }
   }
 
   return (
-    <div className="min-h-screen bg-[#0a0e1a] flex items-center justify-center overflow-hidden relative">
+    <div className="min-h-screen bg-[var(--color-bg)] flex items-center justify-center overflow-hidden relative">
       {/* Background grid */}
       <div className="absolute inset-0 bg-grid-pattern opacity-100 pointer-events-none" />
 
@@ -74,7 +71,7 @@ export default function Login({ onLogin }: LoginProps) {
         transition={{ duration: 0.6, ease: [0.22, 1, 0.36, 1] }}
         className="relative z-10 w-full max-w-md mx-4"
       >
-        <div className="glass-card rounded-2xl p-8 shadow-2xl glow-blue">
+        <div className="glass-card rounded-[var(--radius-card)] p-8 shadow-card border border-white/[0.08] glow-blue">
           {/* Logo / branding */}
           <div className="text-center mb-8">
             <motion.div
@@ -104,7 +101,7 @@ export default function Login({ onLogin }: LoginProps) {
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 placeholder="Enter username"
-                className="input-field w-full px-4 py-3 rounded-xl text-sm"
+                className="input-field w-full px-4 py-3 text-sm"
                 autoComplete="username"
                 required
               />
@@ -119,7 +116,7 @@ export default function Login({ onLogin }: LoginProps) {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Enter password"
-                className="input-field w-full px-4 py-3 rounded-xl text-sm"
+                className="input-field w-full px-4 py-3 text-sm"
                 autoComplete="current-password"
                 required
               />
@@ -145,11 +142,14 @@ export default function Login({ onLogin }: LoginProps) {
             <motion.button
               type="submit"
               disabled={loading}
+              aria-busy={loading}
+              aria-label={loading ? 'Signing in' : 'Sign in'}
               whileHover={{ scale: loading ? 1 : 1.02 }}
               whileTap={{ scale: loading ? 1 : 0.98 }}
-              className="w-full mt-2 py-3.5 bg-gradient-to-r from-blue-600 to-violet-600
-                         hover:from-blue-500 hover:to-violet-500 text-white font-semibold
-                         rounded-xl transition-all shadow-lg shadow-blue-500/25
+              className="focus-ring w-full mt-2 py-3.5 bg-gradient-to-r from-sky-600 to-violet-600
+                         hover:from-sky-500 hover:to-violet-500 text-white font-semibold
+                         rounded-[var(--radius-control)] transition-all shadow-lg shadow-sky-900/25
+                         border border-white/10
                          disabled:opacity-50 disabled:cursor-not-allowed
                          flex items-center justify-center gap-2 text-sm"
             >

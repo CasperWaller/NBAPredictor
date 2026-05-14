@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import requests
+from datetime import date as date_type
 from datetime import datetime, timedelta
 
 # ---------------------------------------------------------------------------
@@ -71,6 +72,46 @@ _ESPN_STATUS_MAP: dict[str, str] = {
     "STATUS_FINAL": "Final",
 }
 
+# ESPN season.type: 2 = regular season, 3 = playoffs (see scoreboard JSON).
+_ESPN_REGULAR_SEASON_TYPES = {1, 2}  # 1 preseason, 2 regular (IDs observed in the wild)
+_ESPN_PLAYOFF_SEASON_TYPES = {3}
+
+
+def is_nba_playoff_heuristic_calendar_date(cal: date_type) -> bool:
+    """If ESPN does not label the slate, treat Apr 15–Jun 30 as playoff window (NBA)."""
+    m, d = cal.month, cal.day
+    if m > 6 or m < 4:
+        return False
+    if m == 4:
+        return d >= 15
+    return True  # May, June
+
+
+def et_today_calendar_date() -> date_type:
+    """Current calendar date in US Eastern (matches NBA slate day logic)."""
+    return _now_et().date()
+
+
+def _espn_event_is_playoff(event: dict) -> bool | None:
+    """True/False from ESPN when present; None if unknown."""
+    season = event.get("season")
+    if not isinstance(season, dict):
+        return None
+    stype = season.get("type")
+    if isinstance(stype, dict):
+        stype = stype.get("id") or stype.get("type")
+    if isinstance(stype, int):
+        if stype in _ESPN_PLAYOFF_SEASON_TYPES:
+            return True
+        if stype in _ESPN_REGULAR_SEASON_TYPES:
+            return False
+    slug = str(season.get("slug") or "").lower()
+    if "playoff" in slug or "post-season" in slug or "postseason" in slug:
+        return True
+    if "regular" in slug or "preseason" in slug or "pre-season" in slug:
+        return False
+    return None
+
 # ESPN uses non-standard abbreviations for some teams — map them to NBA standard.
 _ESPN_ABBR_TO_NBA: dict[str, str] = {
     "GS": "GSW",
@@ -92,7 +133,7 @@ def _fetch_espn_scoreboard(date_str: str | None = None) -> list[dict]:
 
     date_str: "YYYYMMDD" for a specific date, or None for today.
     Returns list of game dicts with keys: game_id, home_team, away_team,
-    game_time, status, home_score, away_score.
+    game_time, status, home_score, away_score, is_playoff.
     """
     url = _ESPN_SCOREBOARD_URL
     if date_str:
@@ -105,6 +146,14 @@ def _fetch_espn_scoreboard(date_str: str | None = None) -> list[dict]:
     except Exception as exc:
         print(f"[live] ESPN scoreboard error (date={date_str}): {exc}")
         return []
+
+    now_et = _now_et()
+    ref_cal: date_type = now_et.date()
+    if date_str and len(date_str) == 8:
+        try:
+            ref_cal = datetime.strptime(date_str, "%Y%m%d").date()
+        except ValueError:
+            pass
 
     games: list[dict] = []
     for event in data.get("events", []):
@@ -134,6 +183,22 @@ def _fetch_espn_scoreboard(date_str: str | None = None) -> list[dict]:
                 away_team = abbr
                 away_score = score
 
+        slate_date = ref_cal
+        ev_date = event.get("date")
+        if isinstance(ev_date, str) and len(ev_date) >= 10:
+            try:
+                dt_utc = datetime.fromisoformat(ev_date.replace("Z", "+00:00"))
+                et_tz = _now_et().tzinfo
+                if et_tz is not None:
+                    slate_date = dt_utc.astimezone(et_tz).date()
+            except Exception:
+                pass
+
+        espn_po = _espn_event_is_playoff(event)
+        is_playoff = (
+            espn_po if espn_po is not None else is_nba_playoff_heuristic_calendar_date(slate_date)
+        )
+
         games.append(
             {
                 "game_id": event_id,
@@ -143,6 +208,7 @@ def _fetch_espn_scoreboard(date_str: str | None = None) -> list[dict]:
                 "status": status,
                 "home_score": home_score,
                 "away_score": away_score,
+                "is_playoff": bool(is_playoff),
             }
         )
 
@@ -160,6 +226,15 @@ def fetch_todays_games() -> list[dict]:
     games = _fetch_espn_scoreboard()
     print(f"[live] fetch_todays_games: found {len(games)} game(s)")
     return games
+
+
+def fetch_games_for_calendar_date(cal: date_type) -> list[dict]:
+    """Return NBA games on a calendar date using the ESPN scoreboard API.
+
+    The ``dates`` query uses ``YYYYMMDD`` in ESPN's expected format.
+    """
+    ymd = cal.strftime("%Y%m%d")
+    return _fetch_espn_scoreboard(ymd)
 
 
 def fetch_tomorrows_games() -> list[dict]:

@@ -12,9 +12,17 @@ import requests
 
 _ODDS_API_URL = "https://api.the-odds-api.com/v4/sports/basketball_nba/odds"
 
-# Cache to conserve API quota (5-minute TTL)
+# Cache to conserve API quota (default 2 minutes; override with ODDS_CACHE_SECONDS)
 _odds_cache: dict = {"data": {}, "ts": 0.0}
-_CACHE_TTL = 300.0  # 5 minutes
+
+
+def _odds_cache_ttl() -> float:
+    raw = os.getenv("ODDS_CACHE_SECONDS", "120")
+    try:
+        v = float(raw)
+        return max(15.0, min(v, 600.0))
+    except (TypeError, ValueError):
+        return 120.0
 
 # Full mapping of NBA team names to abbreviations
 _NAME_TO_ABBR: dict[str, str] = {
@@ -74,12 +82,13 @@ def get_live_odds(api_key: Optional[str] = None, force_refresh: bool = False) ->
         ...
     }
 
-    Results are cached for 5 minutes to conserve API quota.
+    Results are cached (default 120s; env ODDS_CACHE_SECONDS) to conserve API quota.
     """
     global _odds_cache
 
     now = time.time()
-    if not force_refresh and _odds_cache["data"] and (now - _odds_cache["ts"]) < _CACHE_TTL:
+    ttl = _odds_cache_ttl()
+    if not force_refresh and _odds_cache["data"] and (now - _odds_cache["ts"]) < ttl:
         return _odds_cache["data"]
 
     if not api_key:
